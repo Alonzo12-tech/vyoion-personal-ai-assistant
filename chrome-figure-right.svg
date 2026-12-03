@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 700" fill="none">
+  <defs>
+    <linearGradient id="crystal-silver-r" x1=".08" y1=".12" x2=".9" y2=".88">
+      <stop stop-color="#f8fcff"/>
+      <stop offset=".18" stop-color="#9daab2"/>
+      <stop offset=".38" stop-color="#35424a"/>
+      <stop offset=".56" stop-color="#edf3f6"/>
+      <stop offset=".76" stop-color="#687780"/>
+      <stop offset="1" stop-color="#cbd5da"/>
+    </linearGradient>
+    <linearGradient id="crystal-bright-r" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".47" stop-color="#dce5e9"/>
+      <stop offset="1" stop-color="#78868e"/>
+    </linearGradient>
+    <linearGradient id="crystal-shadow-r" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#1e2930"/>
+      <stop offset=".5" stop-color="#87949b"/>
+      <stop offset="1" stop-color="#182127"/>
+    </linearGradient>
+  </defs>
+  <g stroke="#e5edf1" stroke-linejoin="round" stroke-width="2.5">
+    <!-- Offset central crystal -->
+    <path d="m238 23 87 125 36 213-73 232-95 91-58-170 25-278 31-142Z" fill="url(#crystal-silver-r)"/>
+    <path d="m238 23 39 287-84 374-58-170 25-278Z" fill="url(#crystal-bright-r)" stroke-width="1.8"/>
+    <path d="m238 23 87 125 36 213-84-51-26-105Z" fill="url(#crystal-shadow-r)" stroke-width="1.8"/>
+    <path d="m277 310 84 51-73 232-95 91 46-231Z" fill="#718089" stroke-width="1.8"/>
+    <path d="m193 684 84-374-38-287-31 142-25 278Z" fill="#dbe4e8" fill-opacity=".58" stroke-width="1.5"/>
+    <!-- Shorter flanking prisms -->
+    <path d="m101 192 72-118 54 135-33 274-92 104-41-198Z" fill="url(#crystal-silver-r)"/>
+    <path d="m101 192 72-118-7 267-105 48Z" fill="url(#crystal-bright-r)" stroke-width="1.8"/>
+    <path d="m166 341 61-132-33 274-92 104Z" fill="url(#crystal-shadow-r)" stroke-width="1.8"/>
+    <path d="m61 389 105-48-59 244-46-196Z" fill="#aebbc2" stroke-width="1.8"/>
+    <path d="m324 257 65-109 42 144-45 209-83 114 48-213Z" fill="url(#crystal-silver-r)"/>
+    <path d="m324 257 65-109-8 191-98 62Z" fill="url(#crystal-bright-r)" stroke-width="1.8"/>
+    <path d="m381 339 50-47-45 209-83 114 48-213Z" fill="url(#crystal-shadow-r)" stroke-width="1.8"/>
+    <path d="m283 401 98-62 23 162-101 112Z" fill="#c2ccd1" stroke-width="1.8"/>
+  </g>
+</svg>
