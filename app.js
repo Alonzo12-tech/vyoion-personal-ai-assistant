@@ -1,11 +1,28 @@
 "use strict";
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svgIcon(id, cls) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "i" + (cls ? " " + cls : ""));
+  svg.setAttribute("aria-hidden", "true");
+  const sym = document.getElementById(id);
+  if (sym) svg.innerHTML = sym.innerHTML;
+  return svg;
+}
+const UTILITY_ICONS = { "\u{1F326}": "i-w-rain", "◷": "i-clock", "⌖": "i-pin", "◎": "i-compass", "✦": "i-spark" };
+const WEATHER_ICONS = { "☀️": "i-w-sun", "\u{1F324}️": "i-w-partly", "⛅": "i-w-partly", "☁️": "i-w-cloud", "\u{1F32B}️": "i-w-fog", "\u{1F326}️": "i-w-rain", "\u{1F327}️": "i-w-rain", "\u{1F328}️": "i-w-snow", "❄️": "i-w-snow", "⛈️": "i-w-storm", "\u{1F321}️": "i-w-thermo" };
+function fx() { return window.VyoionFX || null; }
+
 const state = {
   mode: "text",
   thinkingLevel: "off",
   voiceGender: "female",
   keyReady: false,
   sharedApi: false,
+  provider: "gemini",
+  providerModels: [],
+  providerCapabilities: null,
   history: [],
   chats: [],
   currentChatId: "",
@@ -18,6 +35,8 @@ const state = {
   memoryRetryAfterCount: Object.create(null),
   historySuggestionDismissed: false,
   restoringHistory: false,
+  animateRestore: false,
+  knownChatIds: new Set(),
   chatPersistTimer: 0,
   onboardingIndex: 0,
   recentReportAttachments: [],
@@ -95,18 +114,24 @@ const state = {
   toastTimer: 0,
   petResetTimer: 0,
   fullscreenPlaceholder: null,
-  clockTimer: 0
+  clockTimer: 0,
+  composerResizeObserver: null
 };
 
 const el = {
+  appShell: document.querySelector(".app-shell"),
+  sidebar: document.getElementById("app-sidebar"),
+  sidebarToggle: document.getElementById("sidebar-toggle"),
   launchIntro: document.getElementById("launch-intro"),
   launchCanvas: document.getElementById("launch-canvas"),
   launchWordmark: document.getElementById("launch-wordmark"),
   workspace: document.getElementById("workspace"),
+  chatPanelToggle: document.getElementById("chat-panel-toggle"),
   modeTitle: document.getElementById("mode-title"),
   modeDescription: document.getElementById("mode-description"),
   thinkingOptions: Array.from(document.querySelectorAll(".thinking-option")),
   thinkingMenu: document.getElementById("thinking-menu"),
+  thinkingTrigger: document.querySelector("#thinking-menu > summary"),
   thinkingValue: document.getElementById("thinking-value"),
   modeButtons: Array.from(document.querySelectorAll(".mode-button")),
   themeToggle: document.getElementById("theme-toggle"),
@@ -155,6 +180,11 @@ const el = {
   healthDisclaimerStatus: document.getElementById("health-disclaimer-status"),
   keyInput: document.getElementById("api-key"),
   savedKeySelect: document.getElementById("saved-api-key"),
+  providerSelect: document.getElementById("api-provider"),
+  baseUrl: document.getElementById("api-base-url"),
+  modelSelect: document.getElementById("provider-model"),
+  providerNote: document.getElementById("provider-note"),
+  voicePreferenceNote: document.getElementById("voice-preference-note"),
   keyForm: document.getElementById("key-form"),
   keyShortcut: document.getElementById("key-shortcut"),
   sharedApiNote: document.getElementById("shared-api-note"),
@@ -197,6 +227,7 @@ function normalizeDisclaimerConfirmation(value) {
 const CHAT_STORAGE_KEY = "vyoion.savedChats.v1";
 const SESSION_CHAT_KEY = "vyoion.sessionChats.v1";
 const HISTORY_SUGGESTION_DISMISSED_KEY = "vyoion.historySuggestionDismissed";
+const SIDEBAR_COLLAPSED_KEY = "vyoion.sidebarCollapsed";
 const CHAT_LIMIT = 60;
 const TOUR_STEPS = [
   { title: "Choose how you want to talk", description: "Text is ready now. Voice and video are available from the tabs on the left." },
@@ -205,22 +236,27 @@ const TOUR_STEPS = [
   { title: "Set up your devices in Settings", description: "Choose a microphone, test its level, and pick the camera before starting voice or video." }
 ];
 
-function setTheme(theme, save) {
+function setTheme(theme, save, origin) {
   const selected = theme === "light" ? "light" : "dark";
-  document.body.dataset.theme = selected;
-  const isLight = selected === "light";
-  el.themeToggle.setAttribute("aria-checked", isLight ? "true" : "false");
-  el.themeToggle.setAttribute("aria-label", "Switch to " + (isLight ? "dark" : "light") + " mode");
-  el.themeToggle.title = "Switch to " + (isLight ? "dark" : "light") + " mode";
-  el.themeToggle.querySelector(".theme-toggle-copy").textContent = isLight ? "Light" : "Dark";
-  const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme) metaTheme.content = isLight ? "#edf0f7" : "#080a10";
+  const apply = function () {
+    document.body.dataset.theme = selected;
+    document.documentElement.dataset.theme = selected;
+    const isLight = selected === "light";
+    el.themeToggle.setAttribute("aria-checked", isLight ? "true" : "false");
+    el.themeToggle.setAttribute("aria-label", "Switch to " + (isLight ? "dark" : "light") + " mode");
+    el.themeToggle.title = "Switch to " + (isLight ? "dark" : "light") + " mode";
+    el.themeToggle.querySelector(".theme-toggle-copy").textContent = isLight ? "Light" : "Dark";
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.content = isLight ? "#dfe4e9" : "#000000";
+  };
+  if (save && fx() && fx().themeSwitch) fx().themeSwitch(apply, origin, selected); else apply();
   if (save) { try { localStorage.setItem("vyoion.theme", selected); } catch (_) {} }
 }
 
 function animatePet() {
   state.speechPulse = Math.max(state.speechPulse, .2);
   state.speechPulseAt = performance.now();
+  if (fx()) fx().pulse(.5);
 }
 
 document.addEventListener("pointermove", function (event) {
@@ -748,6 +784,7 @@ function renderChatList() {
   visibleChats.forEach(function (chat) {
     const row = document.createElement("div");
     row.className = "chat-list-row" + (chat.id === state.currentChatId ? " active" : "");
+    if (!state.knownChatIds.has(chat.id)) { row.classList.add("is-new"); row.style.setProperty("--i", String(Math.min(state.knownChatIds.size, 10))); }
     row.dataset.chatId = chat.id;
     const button = document.createElement("button");
     button.type = "button";
@@ -756,7 +793,7 @@ function renderChatList() {
     button.title = chat.title;
     const glyph = document.createElement("span");
     glyph.className = "chat-list-glyph";
-    glyph.textContent = chat.archived ? "◇" : "◷";
+    glyph.appendChild(svgIcon(chat.archived ? "i-archive" : "i-clock"));
     glyph.setAttribute("aria-hidden", "true");
     const title = document.createElement("span");
     title.className = "chat-list-title";
@@ -766,7 +803,7 @@ function renderChatList() {
     const menuToggle = document.createElement("button");
     menuToggle.type = "button";
     menuToggle.className = "chat-action-toggle";
-    menuToggle.textContent = "···";
+    menuToggle.appendChild(svgIcon("i-dots"));
     menuToggle.setAttribute("aria-label", "Actions for " + chat.title);
     menuToggle.setAttribute("aria-expanded", "false");
     const menu = document.createElement("div");
@@ -804,6 +841,7 @@ function renderChatList() {
     row.append(button, menuToggle, menu);
     el.chatList.appendChild(row);
   });
+  visibleChats.forEach(function (chat) { state.knownChatIds.add(chat.id); });
   el.chatListEmpty.hidden = visibleChats.length > 0;
   updateHistorySuggestion();
 }
@@ -822,6 +860,7 @@ function closeChatActionMenus() {
 
 function setChatView(view) {
   state.chatView = view === "archived" ? "archived" : "recent";
+  state.knownChatIds = new Set();
   renderChatList();
 }
 
@@ -900,7 +939,7 @@ function openChat(id) {
   state.recentReportAttachments = [];
   state.attachments = [];
   renderAttachments();
-  rerenderHistory();
+  rerenderHistory(true);
   renderChatList();
   el.input.value = "";
   resizeInput();
@@ -965,7 +1004,7 @@ function showOnboardingStep(index) {
   el.onboardingStep.textContent = "A QUICK TOUR · " + (index + 1) + " OF " + TOUR_STEPS.length;
   el.onboardingTitle.textContent = step.title;
   el.onboardingDescription.textContent = step.description;
-  el.onboardingNext.innerHTML = index === TOUR_STEPS.length - 1 ? "Done <span aria-hidden=\"true\">✓</span>" : "Next <span aria-hidden=\"true\">→</span>";
+  el.onboardingNext.innerHTML = index === TOUR_STEPS.length - 1 ? "Done <svg class=\"i\" aria-hidden=\"true\"><use href=\"#i-check\"/></svg>" : "Next <svg class=\"i\" aria-hidden=\"true\"><use href=\"#i-arrow-r\"/></svg>";
 }
 
 function showOnboarding() {
@@ -1228,19 +1267,22 @@ function closeSettings() {
   window.setTimeout(function () {
     if (el.dialog.open) el.dialog.close();
     el.dialog.classList.remove("closing");
-  }, 180);
+  }, 290);
 }
 
-async function saveKey(key) {
+async function saveKey(key, provider) {
   const response = await fetch("/api/key", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ key: key })
+    body: JSON.stringify({ key: key, provider: provider || el.providerSelect.value || "gemini", baseUrl: (el.baseUrl && el.baseUrl.value || "").trim() })
   });
   let result = {};
   try { result = await response.json(); } catch (_) {}
   if (!response.ok) throw new Error(result.error || "Could not configure the local app.");
   state.keyReady = Boolean(result.configured);
+  state.provider = String(result.provider || provider || "gemini");
+  state.providerCapabilities = {};
+  updateProviderCapabilities({});
   el.keyInput.value = "";
   await refreshSavedKeys(result.activeId);
   updateWelcome();
@@ -1264,10 +1306,18 @@ async function refreshSavedKeys(preferredId) {
     keys.forEach(function (profile, index) {
       const option = document.createElement("option");
       option.value = String(profile.id || "");
-      option.textContent = String(profile.label || ("Saved key " + (index + 1)));
+      const provider = String(profile.provider || "gemini");
+      const providerName = ({ gemini: "Gemini", groq: "Groq", openrouter: "OpenRouter", openai: "OpenAI", anthropic: "Anthropic", custom: "Custom" })[provider] || "Gemini";
+      option.textContent = providerName + " · " + String(profile.label || ("Saved key " + (index + 1)));
       el.savedKeySelect.appendChild(option);
     });
     if (keys.some(function (profile) { return String(profile.id) === selectedId; })) el.savedKeySelect.value = selectedId;
+  }
+  const activeProfile = keys.find(function (profile) { return String(profile.id) === (el.savedKeySelect.value || result.activeId || ""); });
+  if (activeProfile) {
+    state.provider = String(activeProfile.provider || "gemini");
+    el.providerSelect.value = state.provider;
+    if (el.baseUrl) el.baseUrl.value = String(activeProfile.baseUrl || "");
   }
   document.getElementById("forget-key").disabled = !el.savedKeySelect.value || state.sharedApi;
   return { keys: keys, activeId: result.activeId || "" };
@@ -1283,8 +1333,11 @@ async function selectSavedKey(id) {
   try { result = await response.json(); } catch (_) {}
   if (!response.ok) throw new Error(result.error || "Could not select that saved key.");
   state.keyReady = Boolean(result.configured);
+  state.provider = String(result.provider || "gemini");
+  el.providerSelect.value = state.provider;
   await refreshSavedKeys(result.activeId);
   updateWelcome();
+  return result;
 }
 
 async function removeSavedKey(id) {
@@ -1297,6 +1350,7 @@ async function removeSavedKey(id) {
   try { result = await response.json(); } catch (_) {}
   if (!response.ok) throw new Error(result.error || "Could not remove that saved key.");
   state.keyReady = Boolean(result.configured);
+  state.provider = String(result.provider || "gemini");
   await refreshSavedKeys(result.activeId);
   updateWelcome();
   return state.keyReady;
@@ -1315,16 +1369,128 @@ async function verifyKeyAccess() {
     error.invalidKey = response.status === 401 || response.status === 403;
     throw error;
   }
-  return { model: String(result.model || ""), modelChanged: result.modelChanged === true };
+  return { model: String(result.model || ""), modelChanged: result.modelChanged === true, models: Array.isArray(result.models) ? result.models : [], capabilities: result.capabilities || {} };
+}
+
+async function savedProfileHasModel() {
+  try {
+    const response = await fetch("/api/status", { cache: "no-store" });
+    if (!response.ok) return false;
+    const result = await response.json();
+    return Boolean(result.configured && String(result.model || "").trim());
+  } catch (_) { return false; }
+}
+
+function renderProviderModels(models, selectedModel, emptyLabel) {
+  state.providerModels = Array.isArray(models) ? models : [];
+  el.modelSelect.replaceChildren();
+  if (!state.providerModels.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = emptyLabel || "No text models found for this key";
+    el.modelSelect.appendChild(option);
+    el.modelSelect.disabled = true;
+    return;
+  }
+  state.providerModels.forEach(function (model) {
+    const option = document.createElement("option");
+    option.value = String(model.id || "");
+    const features = [];
+    if (model.vision) features.push("image");
+    if (model.pdf) features.push("PDF");
+    option.textContent = String(model.name || model.id) + (features.length ? " · " + features.join(" + ") : " · text");
+    el.modelSelect.appendChild(option);
+  });
+  el.modelSelect.disabled = state.sharedApi;
+  if (selectedModel && state.providerModels.some(function (model) { return String(model.id) === selectedModel; })) el.modelSelect.value = selectedModel;
+  else el.modelSelect.selectedIndex = 0;
+}
+
+function updateProviderCapabilities(capabilities) {
+  state.providerCapabilities = capabilities || {};
+  const configured = state.keyReady && !state.sharedApi;
+  const thinkingUnavailable = configured && !state.providerCapabilities.thinking;
+  el.thinkingMenu.classList.toggle("is-unavailable", thinkingUnavailable);
+  el.thinkingMenu.inert = thinkingUnavailable;
+  el.thinkingTrigger.setAttribute("aria-disabled", thinkingUnavailable ? "true" : "false");
+  el.thinkingTrigger.title = thinkingUnavailable
+    ? "Thinking depth controls are not available for this provider. The model uses its default setting."
+    : "Applies to written replies and single-frame questions. Live voice and video use their real-time mode.";
+  if (el.voicePreferenceNote) {
+    el.voicePreferenceNote.textContent = configured && !state.providerCapabilities.cloudSpeech
+      ? "This provider does not offer cloud narration here. Spoken replies use your browser’s built-in voice when available. Live voice chat is available only when the selected provider supports it."
+      : "Spoken replies use cloud narration and may add API usage charges. Hindi and Hinglish wording follows this voice choice; new live sessions use the selected voice too. You can also change it in chat.";
+  }
+  if (el.providerNote) {
+    if (!configured) {
+      el.providerNote.textContent = "Each saved key keeps its own provider and model. Unsupported modes are disabled after verification; availability depends on the selected model.";
+    } else if (state.provider === "gemini") {
+      el.providerNote.textContent = "Gemini supports live voice, live video, cloud narration, and thinking controls here. Image and PDF support depends on the selected model.";
+    } else if (state.provider === "openrouter") {
+      el.providerNote.textContent = "OpenRouter can parse PDFs for listed models; its file parser may add usage charges. Image input depends on the selected model. Live voice, live video, cloud narration, and thinking controls are unavailable here.";
+    } else {
+      el.providerNote.textContent = "Text chat and memory summaries are available. Live voice, live video, cloud narration, and thinking controls are unavailable for this provider; image and PDF support depends on the selected model.";
+    }
+  }
+  const restrictions = {
+    voice: !state.providerCapabilities.liveVoice,
+    video: !state.providerCapabilities.liveVideo && !state.providerCapabilities.image
+  };
+  el.modeButtons.forEach(function (button) {
+    const mode = button.dataset.mode;
+    const unavailable = configured && Boolean(restrictions[mode]);
+    button.disabled = unavailable;
+    button.title = unavailable
+      ? (mode === "voice" ? "Live voice is not available with this provider." : "This model does not support images or live video.")
+      : "";
+    button.setAttribute("aria-disabled", unavailable ? "true" : "false");
+  });
+  if (el.micToggle) {
+    const unavailable = configured && !state.providerCapabilities.liveVoice;
+    el.micToggle.disabled = unavailable;
+    el.micToggle.title = unavailable ? "Live voice is not available with this provider." : "";
+  }
+  if (el.videoLiveToggle) {
+    const unavailable = configured && !state.providerCapabilities.liveVideo;
+    el.videoLiveToggle.dataset.providerDisabled = unavailable ? "true" : "false";
+    el.videoLiveToggle.title = unavailable ? "Live video is not available with this provider; single-frame analysis may still work." : "";
+    el.videoLiveToggle.disabled = unavailable || !state.cameraStream;
+  }
+  if (configured && state.liveMode === "voice" && !state.providerCapabilities.liveVoice) stopLiveSession();
+  if (configured && state.liveMode === "video" && !state.providerCapabilities.liveVideo) stopLiveSession();
+  const canAttachImage = !configured || Boolean(state.providerCapabilities.image);
+  const canAttachPdf = !configured || Boolean(state.providerCapabilities.pdf);
+  el.fileInput.accept = [canAttachPdf ? "application/pdf" : "", canAttachImage ? "image/jpeg,image/png,image/webp" : ""].filter(Boolean).join(",");
+  el.attach.disabled = configured && !canAttachPdf && !canAttachImage;
+  if (state.mode === "voice" && restrictions.voice && configured) setMode("text");
+  if (state.mode === "video" && restrictions.video && configured) setMode("text");
+}
+
+async function selectProviderModel(model) {
+  const response = await fetch("/api/model/select", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: model })
+  });
+  let result = {};
+  try { result = await response.json(); } catch (_) {}
+  if (!response.ok) throw new Error(result.error || "Could not select that model.");
+  updateProviderCapabilities(result.capabilities || {});
+  return result;
 }
 
 async function refreshKeyStatus() {
+  let initialModel = "";
   try {
     const response = await fetch("/api/status", { cache: "no-store" });
     if (!response.ok) throw new Error("Local status unavailable");
     const result = await response.json();
     state.keyReady = Boolean(result.configured);
     state.sharedApi = Boolean(result.shared);
+    state.provider = String(result.provider || "gemini");
+    initialModel = String(result.model || "");
+    el.providerSelect.value = state.provider;
+    updateProviderCapabilities(result.capabilities || {});
   } catch (_) {
     state.keyReady = false;
     state.sharedApi = false;
@@ -1333,6 +1499,25 @@ async function refreshKeyStatus() {
   el.sharedApiNote.hidden = !state.sharedApi;
   el.keyShortcut.textContent = state.sharedApi ? "Cloud service" : "API key";
   if (!state.sharedApi) { try { await refreshSavedKeys(); } catch (_) {} }
+  if (state.keyReady && !state.sharedApi) {
+    try {
+      const verification = await verifyKeyAccess();
+      renderProviderModels(verification.models, initialModel || verification.model);
+      state.keyReady = true;
+      updateProviderCapabilities(verification.capabilities);
+    } catch (error) {
+      if (error && error.invalidKey) {
+        state.keyReady = false;
+        updateProviderCapabilities({});
+        setStatus("API key needs attention", false);
+      } else if (!initialModel) {
+        state.keyReady = false;
+        updateProviderCapabilities({});
+        setStatus("Verify your API key to continue", false);
+      }
+      /* Network outages do not erase a locally saved key or its last verified model. */
+    }
+  }
   updateWelcome();
 }
 
@@ -1344,10 +1529,20 @@ function showToast(message) {
 }
 
 function setMode(mode) {
+  const configured = state.keyReady && !state.sharedApi;
+  if (configured && mode === "voice" && state.providerCapabilities && !state.providerCapabilities.liveVoice) {
+    showToast("Live voice is not available with this provider. Text chat remains ready.");
+    return;
+  }
+  if (configured && mode === "video" && state.providerCapabilities && !state.providerCapabilities.liveVideo && !state.providerCapabilities.image) {
+    showToast("This model does not support image or live video input.");
+    return;
+  }
   if (state.liveMode && state.liveMode !== mode) stopLiveSession();
   state.mode = mode;
   el.workspace.classList.remove("mode-text", "mode-voice", "mode-video");
   el.workspace.classList.add("mode-" + mode);
+  updateWelcome();
   el.modeButtons.forEach(function (button) {
     const selected = button.dataset.mode === mode;
     button.classList.toggle("active", selected);
@@ -1395,6 +1590,14 @@ function updateWelcome() {
   el.workspace.classList.toggle("has-messages", hasMessages);
   el.welcome.hidden = hasMessages || state.mode !== "text";
   el.keyNotice.hidden = state.keyReady || hasMessages;
+  el.chatPanelToggle.hidden = !hasMessages;
+  if (!hasMessages) setConversationCollapsed(false);
+}
+
+function setConversationCollapsed(collapsed) {
+  el.workspace.classList.toggle("conversation-collapsed", Boolean(collapsed));
+  el.chatPanelToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  el.chatPanelToggle.querySelector("span").textContent = collapsed ? "Show chat" : "Hide chat";
 }
 
 function safeMarkdown(text) {
@@ -1429,10 +1632,15 @@ function renderMessage(message, options) {
   const opts = options || {};
   const item = document.createElement("article");
   item.className = "message " + (message.role === "user" ? "user" : "assistant");
+  if (state.restoringHistory) {
+    if (state.animateRestore) { item.classList.add("cascade"); item.style.setProperty("--i", String(Math.min(el.conversation.children.length, 14))); }
+    else item.classList.add("restored");
+  }
+  if (message.justUpdated) { item.classList.add("updated"); delete message.justUpdated; }
   if (message.role !== "user") {
     const avatar = document.createElement("div");
     avatar.className = "message-avatar";
-    avatar.textContent = "✳";
+    avatar.appendChild(svgIcon("i-asterisk"));
     avatar.setAttribute("aria-hidden", "true");
     item.appendChild(avatar);
   }
@@ -1452,7 +1660,7 @@ function renderMessage(message, options) {
   (message.attachments || []).forEach(function (attachment) {
     const badge = document.createElement("div");
     badge.className = "message-attachment";
-    badge.textContent = "▤  " + attachment.name;
+    badge.appendChild(svgIcon("i-file")); badge.appendChild(document.createTextNode(attachment.name));
     content.appendChild(badge);
   });
   if (!opts.loading && message.role !== "user") {
@@ -1461,6 +1669,7 @@ function renderMessage(message, options) {
     stamp.textContent = "vyoiōn";
     content.appendChild(stamp);
   }
+  if (!opts.loading) attachMessageActions(message, content, bubble);
   item.appendChild(content);
   el.conversation.appendChild(item);
   if (!opts.noScroll) scrollConversationToLatest(Boolean(opts.forceScroll));
@@ -1482,7 +1691,13 @@ function isNearConversationBottom(scroller) {
 function scrollConversationToLatest(force) {
   const scroller = activeConversationScroller();
   if (!force && !state.followConversation) return;
+  // The workspace has smooth scrolling for manual navigation. Using that same
+  // behavior for token-by-token updates leaves the pane temporarily above the
+  // bottom, causing its scroll handler to disable follow mode mid-response.
+  const previousBehavior = scroller.style.scrollBehavior;
+  scroller.style.scrollBehavior = "auto";
   scroller.scrollTop = scroller.scrollHeight;
+  scroller.style.scrollBehavior = previousBehavior;
   state.followConversation = true;
 }
 
@@ -1497,7 +1712,7 @@ function renderConnectionError(message) {
   item.setAttribute("role", "alert");
   const icon = document.createElement("div");
   icon.className = "message-avatar connection-error-icon";
-  icon.textContent = "!";
+  icon.appendChild(svgIcon("i-alert"));
   icon.setAttribute("aria-hidden", "true");
   const content = document.createElement("div");
   content.className = "message-content";
@@ -1543,7 +1758,7 @@ function addMapPreview(card, container) {
   link.href = "https://www.openstreetmap.org/?mlat=" + encodeURIComponent(lat) + "&mlon=" + encodeURIComponent(lon) + "#map=14/" + encodeURIComponent(lat) + "/" + encodeURIComponent(lon);
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  link.textContent = "Open larger map ↗";
+  link.append("Open larger map", svgIcon("i-arrow-ur"));
   container.appendChild(link);
 }
 
@@ -1552,7 +1767,8 @@ function renderUtilityCard(message) {
   const card = utilityCardElement("section", "utility-card utility-card-" + data.type);
   card.setAttribute("aria-label", data.title || "Information card");
   const heading = utilityCardElement("div", "utility-card-heading");
-  const icon = utilityCardElement("span", "utility-card-icon", data.icon || "✦");
+  const icon = utilityCardElement("span", "utility-card-icon");
+  icon.appendChild(svgIcon(UTILITY_ICONS[data.icon] || "i-spark"));
   icon.setAttribute("aria-hidden", "true");
   const headingText = utilityCardElement("div", "utility-card-heading-text");
   headingText.appendChild(utilityCardElement("strong", "", data.title || "Details"));
@@ -1575,7 +1791,9 @@ function renderUtilityCard(message) {
     }
   } else if (data.type === "weather") {
     const current = utilityCardElement("div", "weather-current");
-    current.appendChild(utilityCardElement("span", "weather-emoji", data.weatherIcon || "🌤️"));
+    const weatherGlyph = utilityCardElement("span", "weather-emoji");
+    weatherGlyph.appendChild(svgIcon(WEATHER_ICONS[data.weatherIcon] || "i-w-partly"));
+    current.appendChild(weatherGlyph);
     const reading = utilityCardElement("div", "weather-reading");
     reading.appendChild(utilityCardElement("strong", "weather-temperature", data.temperature + "°C"));
     reading.appendChild(utilityCardElement("span", "", data.condition || "Current conditions"));
@@ -1823,6 +2041,7 @@ async function fetchWeather(place, signal) {
 function updateUtilityMessage(message, text, card) {
   message.text = text || "";
   message.card = card || null;
+  message.justUpdated = true;
   rerenderHistory();
 }
 
@@ -1939,11 +2158,13 @@ function showInstantExchange(text, reply, speak) {
   updateWelcome();
 }
 
-function rerenderHistory() {
+function rerenderHistory(animated) {
   state.restoringHistory = true;
+  state.animateRestore = Boolean(animated);
   el.conversation.replaceChildren();
   state.history.forEach(function (message) { renderMessage(message, { noScroll: true }); });
   state.restoringHistory = false;
+  state.animateRestore = false;
   updateWelcome();
   renderChatList();
   if (state.history.length) saveActiveChat();
@@ -1962,7 +2183,45 @@ function rerenderHistory() {
 
 function resizeInput() {
   el.input.style.height = "auto";
-  el.input.style.height = Math.min(el.input.scrollHeight, 132) + "px";
+  const contentHeight = el.input.scrollHeight;
+  const maxHeight = Math.min(220, Math.max(96, Math.floor(window.innerHeight * .32)));
+  el.input.style.height = Math.min(contentHeight, maxHeight) + "px";
+  el.input.style.overflowY = contentHeight > maxHeight ? "auto" : "hidden";
+  syncComposerReserve();
+}
+
+function syncComposerReserve() {
+  if (!el.appShell || !el.composerArea) return;
+  const reserve = Math.ceil(el.composerArea.getBoundingClientRect().height + 24);
+  el.appShell.style.setProperty("--composer-reserve", reserve + "px");
+}
+
+function setSidebarCollapsed(collapsed, savePreference) {
+  collapsed = Boolean(collapsed);
+  el.appShell.classList.toggle("sidebar-collapsed", collapsed);
+  el.sidebarToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  el.sidebarToggle.setAttribute("aria-label", collapsed ? "Show sidebar" : "Hide sidebar");
+  el.sidebarToggle.title = collapsed ? "Show sidebar" : "Hide sidebar";
+  el.sidebar.inert = collapsed;
+  if (savePreference) {
+    try {
+      if (collapsed) localStorage.setItem(SIDEBAR_COLLAPSED_KEY, "yes");
+      else localStorage.removeItem(SIDEBAR_COLLAPSED_KEY);
+    } catch (_) {}
+  }
+  if (collapsed && document.body.classList.contains("mobile-history-open")) {
+    document.body.classList.remove("mobile-history-open");
+    el.mobileHistoryToggle.setAttribute("aria-expanded", "false");
+  }
+  requestAnimationFrame(function () {
+    syncComposerReserve();
+    resizeOrb();
+    if (state.followConversation) scrollConversationToLatest(true);
+  });
+}
+
+function toggleSidebar() {
+  setSidebarCollapsed(!el.appShell.classList.contains("sidebar-collapsed"), true);
 }
 
 function renderAttachments() {
@@ -1977,7 +2236,7 @@ function renderAttachments() {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.setAttribute("aria-label", "Remove " + attachment.name);
-    remove.textContent = "×";
+    remove.appendChild(svgIcon("i-x"));
     remove.addEventListener("click", function () {
       state.attachments.splice(index, 1);
       renderAttachments();
@@ -2015,6 +2274,10 @@ function selectFiles(files) {
     const mimeType = file.type || ({ pdf: "application/pdf", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" })[extension] || "";
     const allowed = mimeType === "application/pdf" || ["image/jpeg", "image/png", "image/webp"].includes(mimeType);
     if (!allowed) { showToast("Choose a PDF, JPG, PNG, or WebP file."); return; }
+    if (state.keyReady && !state.sharedApi && state.providerCapabilities) {
+      if (mimeType === "application/pdf" && !state.providerCapabilities.pdf) { showToast("The selected model cannot read PDFs. Choose a PDF-capable model in Settings."); return; }
+      if (mimeType !== "application/pdf" && !state.providerCapabilities.image) { showToast("The selected model cannot read images. Choose a vision-capable model in Settings."); return; }
+    }
     const currentSize = state.attachments.reduce(function (total, item) { return total + item.size; }, 0);
     if (file.size > 12 * 1024 * 1024 || currentSize + file.size > 12 * 1024 * 1024) {
       showToast("Keep all attachments together under 12 MB for this portable app.");
@@ -2074,8 +2337,22 @@ function apiErrorMessage(payload, status) {
 
 async function streamResponse(contents, onText, onSlow, memoryContext) {
   const url = "/api/chat";
-  function visibleText(parts) {
-    return (parts || []).filter(function (part) { return part.text && !part.thought; }).map(function (part) { return part.text; }).join("");
+  function visibleText(chunk) {
+    const geminiParts = ((((chunk.candidates || [])[0] || {}).content || {}).parts || []);
+    if (geminiParts.length) return geminiParts.filter(function (part) { return part.text && !part.thought; }).map(function (part) { return part.text; }).join("");
+    const choice = (((chunk.choices || [])[0] || {}).delta || {});
+    if (typeof choice.content === "string") return choice.content;
+    if (Array.isArray(choice.content)) return choice.content.map(function (part) { return part && (part.text || (part.type === "text" && part.text)) || ""; }).join("");
+    if (chunk.type === "content_block_delta" && chunk.delta && chunk.delta.type === "text_delta") return String(chunk.delta.text || "");
+    if (chunk.type === "response.output_text.delta" || chunk.type === "output_text.delta") return String(chunk.delta || "");
+    return "";
+  }
+  function chunkError(chunk) {
+    if (!chunk) return "";
+    if (chunk.error) return String(chunk.error.message || chunk.error.type || "The provider could not complete this request.");
+    if (chunk.type === "error" && chunk.error) return String(chunk.error.message || "The provider could not complete this request.");
+    if (chunk.type === "response.failed" && chunk.response && chunk.response.error) return String(chunk.response.error.message || "The provider could not complete this request.");
+    return "";
   }
   async function requestAtLevel(thinkingLevel) {
     if (state.stopRequested) {
@@ -2102,7 +2379,7 @@ async function streamResponse(contents, onText, onSlow, memoryContext) {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: contents, thinkingLevel: thinkingLevel, voiceGender: state.voiceGender, spokenReply: state.mode === "voice", memoryContext: memoryContext || "" }),
+        body: JSON.stringify({ contents: contents, thinkingLevel: thinkingLevel, voiceGender: state.voiceGender, spokenReply: state.mode === "voice", feature: state.mode, memoryContext: memoryContext || "" }),
         signal: controller.signal
       });
       if (!response.ok) {
@@ -2112,7 +2389,7 @@ async function streamResponse(contents, onText, onSlow, memoryContext) {
       }
       if (!response.body) {
         const payload = await response.json();
-        const text = visibleText((((payload.candidates || [])[0] || {}).content || {}).parts || []);
+        const text = visibleText(payload);
         markStarted();
         onText(text);
         return text;
@@ -2129,15 +2406,15 @@ async function streamResponse(contents, onText, onSlow, memoryContext) {
         const events = buffer.split(/\r?\n\r?\n/);
         buffer = events.pop() || "";
         for (const event of events) {
-          const dataLine = event.split(/\r?\n/).find(function (line) { return line.startsWith("data:"); });
-          if (!dataLine) continue;
-          const raw = dataLine.slice(5).trim();
+          const dataLines = event.split(/\r?\n/).filter(function (line) { return line.startsWith("data:"); });
+          if (!dataLines.length) continue;
+          const raw = dataLines.map(function (line) { return line.slice(5).trim(); }).join("\n");
           if (!raw || raw === "[DONE]") continue;
           let chunk;
           try { chunk = JSON.parse(raw); } catch (_) { continue; }
-          if (chunk.error) throw new Error(chunk.error.message || "The cloud service could not complete this request.");
-          const parts = ((((chunk.candidates || [])[0] || {}).content || {}).parts || []);
-          const delta = visibleText(parts);
+          const errorMessage = chunkError(chunk);
+          if (errorMessage) throw new Error(errorMessage);
+          const delta = visibleText(chunk);
           if (delta) {
             markStarted();
             output += delta;
@@ -2146,12 +2423,13 @@ async function streamResponse(contents, onText, onSlow, memoryContext) {
         }
       }
       if (buffer.trim()) {
-        const dataLine = buffer.split(/\r?\n/).find(function (line) { return line.startsWith("data:"); });
-        if (dataLine) {
+        const dataLines = buffer.split(/\r?\n/).filter(function (line) { return line.startsWith("data:"); });
+        if (dataLines.length) {
           try {
-            const chunk = JSON.parse(dataLine.slice(5).trim());
-            const parts = ((((chunk.candidates || [])[0] || {}).content || {}).parts || []);
-            const delta = visibleText(parts);
+            const chunk = JSON.parse(dataLines.map(function (line) { return line.slice(5).trim(); }).join("\n"));
+            const errorMessage = chunkError(chunk);
+            if (errorMessage) throw new Error(errorMessage);
+            const delta = visibleText(chunk);
             if (delta) { markStarted(); output += delta; onText(output); }
           } catch (_) {}
         }
@@ -2348,7 +2626,7 @@ function setCameraLive(live, note) {
   el.cameraNote.textContent = note || (live ? "Preview only. Video is shared only while live chat is connected or when you send a frame." : "Your camera stays off until you turn it on.");
   el.cameraNote.classList.remove("error");
   if (el.videoLiveToggle) {
-    el.videoLiveToggle.disabled = !live && !state.liveConnecting && state.liveMode !== "video";
+    el.videoLiveToggle.disabled = el.videoLiveToggle.dataset.providerDisabled === "true" || (!live && !state.liveConnecting && state.liveMode !== "video");
     el.videoLiveToggle.textContent = state.liveMode === "video" ? "End live video chat" : "Start live video chat";
   }
 }
@@ -2578,6 +2856,7 @@ function ensureReactiveVisualLoop() {
     state.reactionLevel += (targetLevel - state.reactionLevel) * (1 - Math.pow(1 - smoothing, elapsed / 16));
     state.pointerX += (state.pointerTargetX - state.pointerX) * .13;
     state.pointerY += (state.pointerTargetY - state.pointerY) * .13;
+    if (fx()) fx().level(state.reactionLevel, state.pointerX, state.pointerY);
 
     document.querySelectorAll(".voice-orb-wrap").forEach(function (orb) {
       orb.style.transform = "perspective(700px) rotateX(" + (state.pointerY * -7).toFixed(2) + "deg) rotateY(" + (state.pointerX * 9).toFixed(2) + "deg)";
@@ -2802,7 +3081,7 @@ async function requestLiveToken() {
   const response = await fetch("/api/live-token", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ voiceGender: state.voiceGender, memoryContext: memoryContext, recentContext: recentContext })
+    body: JSON.stringify({ voiceGender: state.voiceGender, feature: state.mode, memoryContext: memoryContext, recentContext: recentContext })
   });
   let result = {};
   try { result = await response.json(); } catch (_) {}
@@ -2922,7 +3201,7 @@ function stopLiveSession() {
   }
   if (el.videoLiveToggle) {
     el.videoLiveToggle.textContent = "Start live video chat";
-    el.videoLiveToggle.disabled = !state.cameraStream;
+    el.videoLiveToggle.disabled = el.videoLiveToggle.dataset.providerDisabled === "true" || !state.cameraStream;
   }
   if (previousMode === "video" && state.cameraStream) setCameraLive(true, "Live chat ended. Camera preview stays local; no more frames are being sent.");
   setStatus("Ready when you are", false);
@@ -2976,7 +3255,7 @@ async function startLiveSession(mode) {
       el.micToggle.setAttribute("aria-label", "End voice chat");
       updateVoiceCopy();
     } else {
-      el.videoLiveToggle.disabled = false;
+      el.videoLiveToggle.disabled = el.videoLiveToggle.dataset.providerDisabled === "true";
       el.videoLiveToggle.textContent = "End live video chat";
       setCameraLive(true, "Live video is connected. Up to one camera frame per second is shared until you end the conversation.");
       state.liveVideoTimer = window.setInterval(captureLiveFrame, 1000);
@@ -3181,7 +3460,7 @@ async function speakReply(text, bubble) {
     const response = await fetch("/api/speech", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: speechText, voiceGender: state.voiceGender }),
+      body: JSON.stringify({ text: speechText, voiceGender: state.voiceGender, feature: "voice" }),
       signal: controller.signal
     });
     const result = await response.json();
@@ -3284,6 +3563,7 @@ function resizeOrb() {
 function initializeOrb() {
   const canvas = el.voiceCanvas;
   if (!canvas || !canvas.getContext) return;
+  if (fx() && fx().orb && fx().orb(canvas)) return;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const reduceMotion = prefersReducedMotion();
@@ -3363,108 +3643,10 @@ function initializeScrollReveals() {
 }
 
 function initializeLaunchIntro(onComplete) {
-  const root = el.launchIntro;
-  const canvas = el.launchCanvas;
-  const appShell = document.querySelector(".app-shell");
-  if (!root || !canvas || !canvas.getContext) { if (onComplete) onComplete(); return; }
-  const context = canvas.getContext("2d");
-  if (!context) { root.remove(); if (onComplete) onComplete(); return; }
-  const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (appShell) appShell.inert = true;
-  let frame = 0;
-  let finished = false;
-  let wordmarkShown = false;
-  const points = [];
-  const count = 780;
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < count; i++) {
-    const y = 1 - 2 * ((i + .5) / count);
-    const ring = Math.sqrt(Math.max(0, 1 - y * y));
-    const angle = golden * i;
-    points.push({ x: Math.cos(angle) * ring, y: y, z: Math.sin(angle) * ring, turn: angle, size: .45 + Math.random() * 1.05, phase: Math.random() * Math.PI * 2, tone: i % 3, opacity: .66 + (i % 5) * .045 });
-  }
-  let start = 0;
-
-  function finish() {
-    if (finished) return;
-    finished = true;
-    if (frame) cancelAnimationFrame(frame);
-    root.classList.add("launch-intro-exit");
-    window.setTimeout(function () {
-      root.remove();
-      if (appShell) appShell.inert = false;
-      if (onComplete) onComplete();
-    }, reduceMotion ? 0 : 360);
-  }
-
-  if (reduceMotion) { finish(); return; }
-
-  function draw(now) {
-    if (finished) return;
-    if (!start) start = now;
-    const elapsed = now - start;
-    const progress = Math.min(1, elapsed / 2450);
-    const morph = smoothstep(.34, .70, progress);
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const width = Math.max(1, Math.round(window.innerWidth * dpr));
-    const height = Math.max(1, Math.round(window.innerHeight * dpr));
-    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-    context.clearRect(0, 0, width, height);
-    const cx = width * .5;
-    const cy = height * .47;
-    const radius = Math.min(width, height) * .24;
-    const spin = .4 + progress * progress * 14;
-    const rot = progress * progress * 5.2;
-    const launchColors = document.body.dataset.theme === "light" ? ["#4a5359", "#6e787e", "#949da2"] : ["#f1f3f4", "#b9c1c6", "#808a90"];
-    const cosine = Math.cos(rot);
-    const sine = Math.sin(rot);
-    for (let i = 0; i < count; i++) {
-      const point = points[i];
-      const sphereX = point.x * cosine - point.z * sine;
-      const sphereZ = point.x * sine + point.z * cosine;
-      const radial = Math.sqrt((i + .5) / count);
-      const theta = point.turn * 2.25 + rot * .36 + radial * 7.4;
-      const wave = Math.sin(theta * 2.8 - progress * spin + point.phase) * (1 - radial) * .18;
-      const galaxyX = Math.cos(theta) * radial * 1.48;
-      const galaxyY = (Math.sin(theta) * radial * .38 + wave) * 1.32;
-      const mixedX = sphereX * (1 - morph) + galaxyX * morph;
-      const mixedY = point.y * cosine * (1 - morph) + galaxyY * morph;
-      const mixedZ = sphereZ * (1 - morph) + Math.sin(theta * 1.7 + point.phase) * .12 * morph;
-      const perspective = 1.25 / (1.55 - mixedZ * .33);
-      const x = cx + mixedX * radius * perspective;
-      const y = cy + mixedY * radius * perspective;
-      const dot = Math.max(.65, point.size * dpr);
-      context.beginPath();
-      context.globalAlpha = point.opacity;
-      context.fillStyle = launchColors[point.tone];
-      context.arc(x, y, dot, 0, Math.PI * 2);
-      context.fill();
-    }
-    context.globalAlpha = 1;
-
-    if (morph > .18) {
-      context.save();
-      context.translate(cx, cy);
-      context.rotate(rot * .18);
-      context.globalAlpha = .28;
-      for (let ring = 0; ring < 3; ring++) {
-        context.beginPath();
-        context.ellipse(0, 0, radius * (.62 + ring * .2), radius * (.16 + ring * .045), 0, 0, Math.PI * 2);
-        context.strokeStyle = ring === 1 ? "#bfc7cc" : "#858f95";
-        context.lineWidth = 1.1 * dpr;
-        context.stroke();
-      }
-      context.restore();
-    }
-
-    if (progress >= .55 && !wordmarkShown) {
-      wordmarkShown = true;
-      root.classList.add("launch-wordmark-live");
-    }
-    if (progress >= 1) { finish(); return; }
-    frame = requestAnimationFrame(draw);
-  }
-  frame = requestAnimationFrame(draw);
+  if (fx() && fx().intro) { fx().intro(onComplete); return; }
+  if (el.launchIntro) el.launchIntro.remove();
+  document.documentElement.classList.remove("is-intro");
+  if (onComplete) onComplete();
 }
 
 function smoothstep(edge0, edge1, value) {
@@ -3486,6 +3668,12 @@ document.addEventListener("pointermove", function (event) {
 }, { passive: true });
 
 el.modeButtons.forEach(function (button) { button.addEventListener("click", function () { setMode(button.dataset.mode); }); });
+el.sidebarToggle.addEventListener("click", toggleSidebar);
+el.chatPanelToggle.addEventListener("click", function () {
+  const collapsed = !el.workspace.classList.contains("conversation-collapsed");
+  setConversationCollapsed(collapsed);
+  if (!collapsed) requestAnimationFrame(function () { scrollConversationToLatest(true); });
+});
 el.chatViewButtons.forEach(function (button) { button.addEventListener("click", function () { setChatView(button.dataset.chatView); }); });
 el.chatDeleteCancel.addEventListener("click", function () { state.pendingDeleteChatId = ""; el.chatDeleteDialog.close(); });
 el.chatDeleteConfirm.addEventListener("click", deletePendingChat);
@@ -3504,7 +3692,7 @@ el.mobileHistoryToggle.addEventListener("click", function () {
   const isOpen = document.body.classList.toggle("mobile-history-open");
   el.mobileHistoryToggle.setAttribute("aria-expanded", isOpen ? "true" : "false");
 });
-el.themeToggle.addEventListener("click", function () { setTheme(document.body.dataset.theme === "light" ? "dark" : "light", true); });
+el.themeToggle.addEventListener("click", function (event) { setTheme(document.body.dataset.theme === "light" ? "dark" : "light", true, event); });
 el.saveHistoryToggle.addEventListener("change", function () { setChatPersistence(el.saveHistoryToggle.checked); });
 el.memoryClearAll.addEventListener("click", clearMemorySummaries);
 el.historySuggestionDismiss.addEventListener("click", function () {
@@ -3562,6 +3750,15 @@ refreshCameraDevices();
 el.form.addEventListener("submit", function (event) { event.preventDefault(); sendMessage(); });
 el.stop.addEventListener("click", stopResponse);
 el.input.addEventListener("input", resizeInput);
+resizeInput();
+syncComposerReserve();
+if ("ResizeObserver" in window) {
+  state.composerResizeObserver = new ResizeObserver(syncComposerReserve);
+  state.composerResizeObserver.observe(el.composerArea);
+} else {
+  window.addEventListener("resize", syncComposerReserve, { passive: true });
+}
+window.addEventListener("resize", resizeInput, { passive: true });
 el.input.addEventListener("keydown", function (event) {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); el.form.requestSubmit(); }
 });
@@ -3579,9 +3776,9 @@ document.addEventListener("click", function (event) {
 document.getElementById("key-form").addEventListener("submit", async function (event) {
   event.preventDefault();
   const key = el.keyInput.value.trim();
-  if (!key) {
+  if (!key && !(el.baseUrl && el.baseUrl.value.trim())) {
     el.dialogStatus.classList.add("error");
-    el.dialogStatus.textContent = "Choose a saved key above or enter a new key first.";
+    el.dialogStatus.textContent = "Choose a saved key above, enter a key, or enter a Base URL (a key is optional with a Base URL).";
     return;
   }
   const saveButton = document.getElementById("save-key-button");
@@ -3590,12 +3787,15 @@ document.getElementById("key-form").addEventListener("submit", async function (e
   el.dialogStatus.classList.remove("error");
   el.dialogStatus.textContent = "Checking access to the chat service…";
   try {
-    const configured = await saveKey(key);
+    const selectedProvider = el.providerSelect.value || "gemini";
+    const configured = await saveKey(key, selectedProvider);
     if (!configured) throw new Error("Paste a fresh replacement key first.");
     state.keyReady = false;
     updateWelcome();
     const verification = await verifyKeyAccess();
+    renderProviderModels(verification.models, verification.model);
     state.keyReady = true;
+    updateProviderCapabilities(verification.capabilities);
     updateWelcome();
     el.dialogStatus.classList.remove("error");
     el.dialogStatus.textContent = verification.modelChanged
@@ -3606,13 +3806,15 @@ document.getElementById("key-form").addEventListener("submit", async function (e
   } catch (error) {
     if (error && error.invalidKey) {
       state.keyReady = false;
+      updateProviderCapabilities({});
       updateWelcome();
       try { await refreshSavedKeys(); } catch (_) {}
       el.dialogStatus.textContent = (error.message || "This key could not be verified.") + " It remains saved; choose a different key or enter a working one.";
     } else {
-      state.keyReady = true;
+      state.keyReady = await savedProfileHasModel();
+      if (!state.keyReady) updateProviderCapabilities({});
       updateWelcome();
-      el.dialogStatus.textContent = (error && error.message ? error.message : "The cloud check did not finish.") + " The key is saved on this PC; you can retry verification later.";
+      el.dialogStatus.textContent = (error && error.message ? error.message : "The cloud check did not finish.") + (state.keyReady ? " The key and its last verified model are saved on this PC; you can retry later." : " The key is saved on this PC, but verify it before starting chat.");
     }
     el.dialogStatus.classList.add("error");
   } finally {
@@ -3629,10 +3831,15 @@ el.savedKeySelect.addEventListener("change", async function () {
   el.dialogStatus.textContent = "Switching to the saved key and checking access…";
   try {
     await selectSavedKey(id);
+    const selectedProfile = await fetch("/api/status", { cache: "no-store" }).then(function (response) { return response.json(); });
+    state.provider = String(selectedProfile.provider || state.provider);
+    updateProviderCapabilities(selectedProfile.capabilities || {});
     state.keyReady = false;
     updateWelcome();
     const verification = await verifyKeyAccess();
+    renderProviderModels(verification.models, verification.model);
     state.keyReady = true;
+    updateProviderCapabilities(verification.capabilities);
     updateWelcome();
     el.dialogStatus.textContent = verification.modelChanged
       ? "Saved key verified. Chat switched to an available model (" + verification.model + ")."
@@ -3640,13 +3847,41 @@ el.savedKeySelect.addEventListener("change", async function () {
     el.dialogStatus.classList.remove("error");
     setStatus("Ready when you are", false);
   } catch (error) {
-    state.keyReady = !(error && error.invalidKey);
+    state.keyReady = !(error && error.invalidKey) && await savedProfileHasModel();
+    if (!state.keyReady) updateProviderCapabilities({});
     updateWelcome();
-    el.dialogStatus.textContent = (error && error.message ? error.message : "Could not verify the selected key.") + (error && error.invalidKey ? " It is still saved; choose another key or add a new one." : " The key remains saved, so you can retry later.");
+    el.dialogStatus.textContent = (error && error.message ? error.message : "Could not verify the selected key.") + (error && error.invalidKey ? " It is still saved; choose another key or add a new one." : state.keyReady ? " The key and its last verified model remain available; you can retry later." : " The key is saved, but verify it before starting chat.");
     el.dialogStatus.classList.add("error");
   } finally {
     el.savedKeySelect.disabled = false;
     try { await refreshSavedKeys(id); } catch (_) {}
+  }
+});
+el.providerSelect.addEventListener("change", function () {
+  renderProviderModels([], "", "Verify a key to load available models");
+  el.modelSelect.disabled = true;
+  const providerLabels = { gemini: "Google Gemini", groq: "Groq", openrouter: "OpenRouter", openai: "OpenAI", anthropic: "Anthropic", custom: "custom OpenAI-compatible" };
+  const providerArticles = { openai: "an", openrouter: "an", anthropic: "an" };
+  const providerLabel = providerLabels[el.providerSelect.value] || "provider";
+  const providerArticle = providerArticles[el.providerSelect.value] || "a";
+  el.dialogStatus.classList.remove("error");
+  el.dialogStatus.textContent = "Add " + providerArticle + " " + providerLabel + " key, then verify it to load models.";
+  el.providerNote.textContent = "Saved keys keep their own provider and model. Verify " + providerArticle + " " + providerLabel + " key to see the supported modes and file types.";
+});
+el.modelSelect.addEventListener("change", async function () {
+  if (!el.modelSelect.value || !state.providerModels.length) return;
+  el.modelSelect.disabled = true;
+  el.dialogStatus.classList.remove("error");
+  el.dialogStatus.textContent = "Switching chat model…";
+  try {
+    const result = await selectProviderModel(el.modelSelect.value);
+    el.dialogStatus.textContent = "Using " + result.model + ". Unsupported modes are disabled for this model.";
+    setStatus("Ready when you are", false);
+  } catch (error) {
+    el.dialogStatus.classList.add("error");
+    el.dialogStatus.textContent = error && error.message ? error.message : "Could not select that model.";
+  } finally {
+    el.modelSelect.disabled = state.sharedApi || !state.providerModels.length;
   }
 });
 el.keyVisibility.addEventListener("click", function () {
@@ -3665,8 +3900,10 @@ document.getElementById("forget-key").addEventListener("click", async function (
     const configured = await removeSavedKey(id);
     if (configured) {
       state.keyReady = false;
-      await verifyKeyAccess();
+      const verification = await verifyKeyAccess();
+      renderProviderModels(verification.models, verification.model);
       state.keyReady = true;
+      updateProviderCapabilities(verification.capabilities);
       updateWelcome();
       el.dialogStatus.textContent = "Saved key removed. The remaining selected key is verified.";
     } else {
@@ -3748,15 +3985,22 @@ document.getElementById("dialog-close").addEventListener("click", closeSettings)
 el.analyzeFrame.addEventListener("click", function () {
   const image = captureFrame();
   if (!image) { showToast("Wait for the camera preview to appear, then try again."); return; }
-  if (!el.input.value.trim()) el.input.value = "Can you help me understand what is visible here?";
+  const typedAsk = el.input.value.trim();
   if (!state.keyReady) {
+    if (!typedAsk) el.input.value = "What can you see in this frame?";
     state.attachments.push(image);
     renderAttachments();
     openSettings();
     el.dialogStatus.textContent = "Add your cloud API key, then send the camera frame from the message box.";
     return;
   }
-  sendMessage(el.input.value, image);
+  if (state.busy) { showToast("Hold on, still answering the last message."); return; }
+  setConversationCollapsed(false);
+  const ask = typedAsk || "What can you see in this frame? Describe what is visible and point out anything that may matter for my health.";
+  if (typedAsk) { el.input.value = ""; resizeInput(); }
+  sendMessage(ask, image);
+  const conv = document.getElementById("conversation");
+  if (conv) setTimeout(function () { conv.scrollIntoView({ behavior: "smooth", block: "end" }); }, 250);
 });
 el.dialog.addEventListener("click", function (event) {
   const rect = el.dialog.getBoundingClientRect();
@@ -3787,6 +4031,8 @@ state.restoringHistory = true;
 initializeChatStorage();
 setThinkingLevel(state.thinkingLevel);
 state.restoringHistory = false;
+try { setSidebarCollapsed(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "yes", false); }
+catch (_) { setSidebarCollapsed(false, false); }
 el.voiceGender.value = state.voiceGender;
 refreshMicrophoneDevices();
 refreshCameraDevices();
@@ -3796,3 +4042,161 @@ refreshKeyStatus();
 initializeOrb();
 initializeScrollReveals();
 initializeLaunchIntro(initializeHealthDisclaimer);
+
+function copyToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text);
+  return new Promise(function (resolve, reject) {
+    try {
+      const area = document.createElement("textarea");
+      area.value = text; area.style.position = "fixed"; area.style.opacity = "0";
+      document.body.appendChild(area); area.select();
+      const ok = document.execCommand("copy"); area.remove();
+      ok ? resolve() : reject(new Error("copy failed"));
+    } catch (error) { reject(error); }
+  });
+}
+
+function resendFrom(index, text, keepAttachments) {
+  if (state.busy) { showToast("Hold on, still answering the last message."); return; }
+  const recent = state.recentReportAttachments.slice();
+  state.history.length = index;
+  rerenderHistory();
+  state.attachments = keepAttachments ? recent : [];
+  renderAttachments();
+  sendMessage(text);
+}
+
+function startEditMessage(message, content, bubble, bar) {
+  if (state.busy) { showToast("Wait for the reply to finish before editing."); return; }
+  const wrap = document.createElement("div");
+  wrap.className = "msg-edit";
+  const area = document.createElement("textarea");
+  area.value = message.text;
+  area.setAttribute("aria-label", "Edit your message");
+  const row = document.createElement("div");
+  row.className = "msg-edit-row";
+  const cancel = document.createElement("button");
+  cancel.type = "button"; cancel.className = "secondary-button"; cancel.textContent = "Cancel";
+  const save = document.createElement("button");
+  save.type = "button"; save.className = "primary-button"; save.textContent = "Save and resend";
+  row.appendChild(cancel); row.appendChild(save);
+  wrap.appendChild(area); wrap.appendChild(row);
+  bubble.replaceWith(wrap);
+  bar.style.display = "none";
+  area.focus(); area.setSelectionRange(area.value.length, area.value.length);
+  cancel.addEventListener("click", function () { wrap.replaceWith(bubble); bar.style.display = ""; });
+  save.addEventListener("click", function () {
+    const text = area.value.trim();
+    if (!text) { area.focus(); return; }
+    const index = state.history.indexOf(message);
+    if (index < 0) return;
+    resendFrom(index, text, (message.attachments || []).length > 0);
+  });
+  area.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); save.click(); }
+    if (event.key === "Escape") { event.preventDefault(); cancel.click(); }
+  });
+}
+
+function attachMessageActions(message, content, bubble) {
+  if (!message || (message.role !== "user" && message.role !== "assistant") || !String(message.text || "").trim()) return;
+  const bar = document.createElement("div");
+  bar.className = "message-actions";
+  function add(label, icon, handler) {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "msg-action"; button.title = label;
+    button.setAttribute("aria-label", label);
+    button.appendChild(svgIcon(icon));
+    button.addEventListener("click", function () { handler(button); });
+    bar.appendChild(button);
+    return button;
+  }
+  add("Copy", "i-copy", function (button) {
+    copyToClipboard(String(message.text)).then(function () {
+      showToast("Copied to clipboard");
+      button.replaceChildren(svgIcon("i-check"));
+      setTimeout(function () { button.replaceChildren(svgIcon("i-copy")); }, 1400);
+    }).catch(function () { showToast("Could not copy. Select the text and copy it manually."); });
+  });
+  if (message.role === "user") {
+    add("Edit prompt", "i-edit", function () { startEditMessage(message, content, bubble, bar); });
+  } else {
+    add("Regenerate response", "i-refresh", function () {
+      const index = state.history.indexOf(message);
+      let user = index - 1;
+      while (user >= 0 && state.history[user].role !== "user") user--;
+      if (user < 0) { showToast("There is no prompt to regenerate from."); return; }
+      resendFrom(user, state.history[user].text, (state.history[user].attachments || []).length > 0);
+    });
+    add("Read aloud", "i-speaker", function () { speakReply(String(message.text), bubble); });
+    const up = add("Good response", "i-thumb-up", function () { toggleFeedback("up"); });
+    const down = add("Bad response", "i-thumb-down", function () { toggleFeedback("down"); });
+    const paint = function () { up.classList.toggle("is-on", message.feedback === "up"); down.classList.toggle("is-on", message.feedback === "down"); };
+    function toggleFeedback(value) {
+      message.feedback = message.feedback === value ? "" : value;
+      paint();
+      if (message.feedback) showToast(message.feedback === "up" ? "Thanks, glad that helped." : "Thanks. Try Regenerate for another answer.");
+      saveActiveChat();
+    }
+    paint();
+  }
+  const stamp = content.querySelector(".message-stamp");
+  if (stamp) stamp.after(bar); else content.appendChild(bar);
+}
+
+el.input.addEventListener("paste", function (event) {
+  const files = event.clipboardData && event.clipboardData.files;
+  if (files && files.length) { event.preventDefault(); selectFiles(files); }
+});
+document.addEventListener("dragover", function (event) {
+  if (event.dataTransfer && Array.from(event.dataTransfer.types || []).indexOf("Files") >= 0) event.preventDefault();
+});
+document.addEventListener("drop", function (event) {
+  if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length) { event.preventDefault(); selectFiles(event.dataTransfer.files); }
+});
+
+const ROUTE_FEATURES = ["text", "voice", "video"];
+function routeFields(feature) {
+  return { provider: document.getElementById("route-" + feature + "-provider"), base: document.getElementById("route-" + feature + "-base"), key: document.getElementById("route-" + feature + "-key"), model: document.getElementById("route-" + feature + "-model"), status: document.getElementById("route-" + feature + "-status") };
+}
+function setRouteStatus(feature, text, isError) {
+  const fields = routeFields(feature);
+  if (!fields.status) return;
+  fields.status.textContent = text; fields.status.classList.toggle("error", Boolean(isError));
+}
+async function loadRoutes() {
+  try {
+    const response = await fetch("/api/routes");
+    if (!response.ok) return;
+    const data = await response.json();
+    ROUTE_FEATURES.forEach(function (feature) {
+      const route = (data.routes || {})[feature] || {};
+      const fields = routeFields(feature);
+      if (!fields.provider) return;
+      fields.provider.value = route.provider || "";
+      fields.base.value = route.baseUrl || "";
+      fields.model.value = route.model || "";
+      fields.key.value = "";
+      fields.key.placeholder = route.hasKey ? "API key saved. Leave empty to keep it" : "API key (optional)";
+    });
+  } catch (error) { /* server may not support routes yet */ }
+}
+async function saveRoute(feature, clear) {
+  const fields = routeFields(feature);
+  setRouteStatus(feature, clear ? "Resetting…" : "Saving…", false);
+  try {
+    const response = await fetch("/api/routes", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ feature: feature, clear: Boolean(clear), provider: fields.provider.value, baseUrl: fields.base.value.trim(), key: fields.key.value.trim(), model: fields.model.value.trim() })
+    });
+    const payload = await response.json().catch(function () { return {}; });
+    if (!response.ok) throw new Error(payload.error || "Could not save these settings.");
+    await loadRoutes();
+    setRouteStatus(feature, clear ? "Using the main key again." : "Saved.", false);
+  } catch (error) { setRouteStatus(feature, error.message || "Could not save.", true); }
+}
+document.querySelectorAll("[data-route-save]").forEach(function (button) { button.addEventListener("click", function () { saveRoute(button.dataset.routeSave, false); }); });
+document.querySelectorAll("[data-route-clear]").forEach(function (button) { button.addEventListener("click", function () { saveRoute(button.dataset.routeClear, true); }); });
+const advancedDetails = document.getElementById("advanced-settings");
+if (advancedDetails) advancedDetails.addEventListener("toggle", function () { if (advancedDetails.open) loadRoutes(); });
+

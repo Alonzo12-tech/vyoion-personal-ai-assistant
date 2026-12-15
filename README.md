@@ -1,6 +1,6 @@
 # vyoiōn portable healthcare companion
 
-vyoiōn is a portable Windows app by INCENDO that explains health information and medical reports in plain language. It runs in your browser and connects to Google Gemini using either your own API key or a separately configured shared service.
+vyoiōn is a portable Windows app by INCENDO that explains health information and medical reports in plain language. It runs in your browser and can connect through your own Gemini, Groq, OpenRouter, OpenAI, or Anthropic API key, or through a separately configured shared service.
 
 ## Start the app on Windows
 
@@ -11,15 +11,23 @@ vyoiōn is a portable Windows app by INCENDO that explains health information an
 
 Personal-key mode needs no separate Python, Node.js, or app installer. The launcher uses Windows PowerShell and opens vyoiōn in your default browser.
 
-## Set up your own Gemini API key
+## Set up your own provider API key
 
-Each user should use a key from their own Google AI Studio account. vyoiōn does not include a shared or public key.
+Use a key from your own provider account. vyoiōn does not include a shared or public key. Create a key in the provider's official console:
 
-1. Create a key in [Google AI Studio](https://aistudio.google.com/app/apikey). Check the account's current access, usage limits, and any billing settings there.
-2. Start vyoiōn, then choose **API key** in the app's bottom bar or open **Settings**.
-3. Paste your key and choose **Save and verify**.
-4. After verification, vyoiōn saves the key on this computer and selects it automatically on later launches.
-5. To add or switch keys, open **API key** and use **Saved API keys**. Choose **Forget selected** to remove a saved key from this computer.
+- [Google Gemini — Google AI Studio](https://aistudio.google.com/app/apikey)
+- [Groq](https://console.groq.com/keys)
+- [OpenRouter](https://openrouter.ai/settings/keys)
+- [OpenAI](https://platform.openai.com/api-keys)
+- [Anthropic](https://console.anthropic.com/settings/keys)
+
+Then:
+
+1. Start vyoiōn and choose **API key** in the bottom bar or open **Settings**.
+2. Select the matching **AI provider**, paste that provider's key, and choose **Save and verify**.
+3. After verification, choose from the text models available to that key. The selected key remembers its provider and model.
+4. vyoiōn saves the key on this computer and selects it automatically on later launches. To add or switch profiles, use **Saved API keys**. Choose **Forget selected** to remove one from this computer.
+5. Check your provider account for its current usage limits and charges. A key from one provider cannot be used in another provider's selector.
 
 ### Where your key is stored
 
@@ -48,7 +56,8 @@ Then commit the removal and check the GitHub push-protection report again. Never
 ## Features
 
 - Dark glass styling by default, with a light-mode switch.
-- Text, voice, and video conversations, with a selectable thinking level for text replies.
+- Text conversations with Gemini, Groq, OpenRouter, OpenAI, or Anthropic; summaries use the selected provider too.
+- Live voice and video sessions, cloud narration, and thinking controls when supported by the configured provider. Other providers can use browser speech and image-capable models for single-frame camera questions; unsupported controls are disabled in the app.
 - Named recent chats. Chats stay in the current tab by default; opt in under Settings to save text and card history in this browser on this computer.
 - PDF and image uploads for medical-report explanations.
 - Optional camera preview and live video conversation.
@@ -57,6 +66,6 @@ Then commit the removal and check the GitHub push-protection report again. Never
 
 ## Privacy and healthcare
 
-When you submit a message or report, it is sent to the configured cloud provider. Live voice sends microphone audio while connected. Live video can send camera frames while connected. By default, chat text and cards stay in the current tab and clear when it closes. If you enable **Save chats on this device**, text and card history is stored in this browser on this computer until you turn that setting off. Uploaded file contents are not saved with chat history; reattach a report after reopening a chat. Avoid sending information you do not want processed by the configured service.
+When you submit a message or report, it is sent to the configured cloud provider. Conversation summaries may include health or family-health details and are also sent to that provider when created or updated; this can use extra API quota. Live voice sends microphone audio while connected. Live video can send camera frames while connected. By default, chat text and cards stay in the current tab and clear when it closes. If you enable **Save chats on this device**, text, card history, and summaries are stored in this browser on this computer until you turn that setting off. Uploaded file contents are not saved with chat history; reattach a report after reopening a chat. Avoid sending information you do not want processed by the configured service.
 
 vyoiōn provides educational explanations; it does not diagnose or replace emergency care. Seek urgent help for severe or sudden symptoms.
