@@ -2,6 +2,7 @@
 (function () {
 /* fluid.js — vyoiōn motion engine: springs, glass light, extended type, WebGL chrome stage, orb, intro. No dependencies. */
 const root = document.documentElement;
+try { root.setAttribute("data-theme", localStorage.getItem("vyoion.theme") === "dark" ? "dark" : "light"); } catch (_) { root.setAttribute("data-theme", "light"); }
 const reduce = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)").matches : false;
 const $ = function (s, r) { return (r || document).querySelector(s); };
 const $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };

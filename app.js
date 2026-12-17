@@ -366,6 +366,7 @@ function safeReadChatStore(storage, key) {
         messages: messages,
         updatedAt: Number(chat.updatedAt) || Date.now(),
         archived: chat.archived === true,
+        hidden: chat.hidden === true,
         messageCount: messageCount,
         memorySummary: summary,
         memorySummaryDate: Number(chat.memorySummaryDate) || 0,
@@ -600,7 +601,7 @@ function memoryTokens(text) {
 function buildMemoryContext(query) {
   const active = state.chats.find(function (chat) { return chat.id === state.currentChatId; });
   const candidates = state.chats.filter(function (chat) {
-    return chat.id !== state.currentChatId && String(chat.memorySummary || "").trim();
+    return chat.id !== state.currentChatId && !chat.hidden && String(chat.memorySummary || "").trim();
   });
   const queryTokens = memoryTokens(query);
   candidates.forEach(function (chat) {
@@ -656,7 +657,7 @@ async function waitForPreviousChatMemory() {
 function renderMemorySettings() {
   if (!el.memorySummaryList) return;
   el.memorySummaryList.replaceChildren();
-  const summaries = state.chats.filter(function (chat) { return String(chat.memorySummary || "").trim(); });
+  const summaries = state.chats.filter(function (chat) { return !chat.hidden && String(chat.memorySummary || "").trim(); });
   summaries.forEach(function (chat) {
     const item = document.createElement("article");
     item.className = "memory-summary-item";
@@ -691,7 +692,7 @@ function renderMemorySettings() {
 }
 
 function clearMemorySummaries() {
-  const summaries = state.chats.filter(function (chat) { return String(chat.memorySummary || "").trim(); });
+  const summaries = state.chats.filter(function (chat) { return !chat.hidden && String(chat.memorySummary || "").trim(); });
   if (!summaries.length) return;
   if (!window.confirm("Forget all conversation summaries? Chat transcripts will remain, but these summaries will no longer be used across chats.")) return;
   state.chats.forEach(function (chat) {
@@ -750,6 +751,7 @@ function saveActiveChat() {
     messages: messages,
     updatedAt: Date.now(),
     archived: Boolean(chat && chat.archived),
+    hidden: Boolean(chat && chat.hidden),
     messageCount: state.historyMessageBase + state.history.length,
     memorySummary: chat ? String(chat.memorySummary || "") : "",
     memorySummaryDate: chat ? Number(chat.memorySummaryDate) || 0 : 0,
@@ -767,9 +769,10 @@ function saveActiveChat() {
 function renderChatList() {
   if (!el.chatList) return;
   el.chatList.replaceChildren();
-  const recentCount = state.chats.filter(function (chat) { return !chat.archived; }).length;
-  const archivedCount = state.chats.filter(function (chat) { return chat.archived; }).length;
-  const visibleChats = state.chats.filter(function (chat) { return state.chatView === "archived" ? chat.archived : !chat.archived; }).slice(0, CHAT_LIMIT);
+  const shownChats = state.chats.filter(function (chat) { return !chat.hidden; });
+  const recentCount = shownChats.filter(function (chat) { return !chat.archived; }).length;
+  const archivedCount = shownChats.filter(function (chat) { return chat.archived; }).length;
+  const visibleChats = shownChats.filter(function (chat) { return state.chatView === "archived" ? chat.archived : !chat.archived; }).slice(0, CHAT_LIMIT);
   el.chatViewButtons.forEach(function (button) {
     const selected = button.dataset.chatView === state.chatView;
     button.classList.toggle("active", selected);
@@ -777,7 +780,7 @@ function renderChatList() {
   });
   const selectedViewButton = state.chatView === "archived" ? "chat-view-archived" : "chat-view-recent";
   el.chatList.setAttribute("aria-labelledby", selectedViewButton);
-  el.chatCount.textContent = String(state.chats.length);
+  el.chatCount.textContent = String(shownChats.length);
   el.recentChatCount.textContent = String(recentCount);
   el.archivedChatCount.textContent = String(archivedCount);
   el.chatListEmpty.textContent = state.chatView === "archived" ? "No archived chats yet." : "Your chats will appear here.";
@@ -819,7 +822,10 @@ function renderChatList() {
     deleteAction.className = "chat-action-item danger-action";
     deleteAction.dataset.chatAction = "delete";
     deleteAction.textContent = "Delete chat";
-    menu.append(primaryAction, deleteAction);
+    const hideAction = document.createElement("button");
+    hideAction.type = "button"; hideAction.className = "chat-action-item"; hideAction.dataset.chatAction = "hide"; hideAction.textContent = "Hide chat";
+    hideAction.addEventListener("click", function (event) { event.stopPropagation(); hideChat(chat.id); });
+    menu.append(primaryAction, hideAction, deleteAction);
     menuToggle.addEventListener("click", function (event) {
       event.stopPropagation();
       const willOpen = menu.hidden;
@@ -1030,7 +1036,7 @@ function hasAcceptedHealthDisclaimer() {
 }
 
 function initializeHealthDisclaimer() {
-  if (hasAcceptedHealthDisclaimer()) { showOnboarding(); return; }
+  if (hasAcceptedHealthDisclaimer()) { afterDisclaimer(); return; }
 
   function updateConfirmationState() {
     const confirmed = normalizeDisclaimerConfirmation(el.healthDisclaimerInput.value) === "i've understood";
@@ -1047,7 +1053,7 @@ function initializeHealthDisclaimer() {
     try { localStorage.setItem("vyoion.healthDisclaimerAccepted", "yes"); } catch (_) {}
     try { document.cookie = "vyoion_health_disclaimer=yes; Max-Age=315360000; Path=/; SameSite=Strict"; } catch (_) {}
     el.healthDisclaimer.close();
-    showOnboarding();
+    afterDisclaimer();
   });
   el.healthDisclaimer.addEventListener("cancel", function (event) { event.preventDefault(); });
   el.healthDisclaimer.showModal();
@@ -1079,6 +1085,7 @@ function openSettings() {
   el.dialog.classList.remove("closing");
   if (!el.dialog.open) el.dialog.showModal();
   renderMemorySettings();
+  renderProfileSettings();
   refreshMicrophoneDevices();
   refreshCameraDevices();
   if (!state.sharedApi) {
@@ -1190,17 +1197,19 @@ function stopMicrophoneTest(updateStatus) {
 }
 
 async function toggleMicrophoneTest() {
-  if (state.micTestStream) { stopMicrophoneTest(true); return; }
+  if (state.micTestStream) { sfx("end"); stopMicrophoneTest(true); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     setMicrophoneTestStatus("Microphone testing is not supported in this browser.", true);
     return;
   }
   el.micTestButton.disabled = true;
   setMicrophoneTestStatus("Waiting for microphone permission…", false);
+  sfx("connecting");
   let stream = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia(microphoneConstraints());
     state.micTestStream = stream;
+    sfx("connected");
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) throw new Error("Web Audio is unavailable.");
     const context = new AudioContextClass({ latencyHint: "interactive" });
@@ -1356,19 +1365,21 @@ async function removeSavedKey(id) {
   return state.keyReady;
 }
 
-async function verifyKeyAccess() {
+async function verifyKeyAccess(force) {
   const response = await fetch("/api/verify-key", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: "{}"
+    body: JSON.stringify({ refresh: Boolean(force) })
   });
   let result = {};
   try { result = await response.json(); } catch (_) {}
   if (!response.ok || !result.verified) {
     const error = new Error(result.error || "The key could not be verified.");
     error.invalidKey = response.status === 401 || response.status === 403;
+    error.status = response.status;
     throw error;
   }
+  state.modelCheck = { probed: result.probed === true, build: String(result.build || "old"), count: Array.isArray(result.models) ? result.models.length : 0, at: Date.now() };
   return { model: String(result.model || ""), modelChanged: result.modelChanged === true, models: Array.isArray(result.models) ? result.models : [], capabilities: result.capabilities || {} };
 }
 
@@ -1390,6 +1401,7 @@ function renderProviderModels(models, selectedModel, emptyLabel) {
     option.textContent = emptyLabel || "No text models found for this key";
     el.modelSelect.appendChild(option);
     el.modelSelect.disabled = true;
+    renderModelMenu();
     return;
   }
   state.providerModels.forEach(function (model) {
@@ -1404,17 +1416,18 @@ function renderProviderModels(models, selectedModel, emptyLabel) {
   el.modelSelect.disabled = state.sharedApi;
   if (selectedModel && state.providerModels.some(function (model) { return String(model.id) === selectedModel; })) el.modelSelect.value = selectedModel;
   else el.modelSelect.selectedIndex = 0;
+  renderModelMenu();
 }
 
 function updateProviderCapabilities(capabilities) {
   state.providerCapabilities = capabilities || {};
   const configured = state.keyReady && !state.sharedApi;
   const thinkingUnavailable = configured && !state.providerCapabilities.thinking;
-  el.thinkingMenu.classList.toggle("is-unavailable", thinkingUnavailable);
-  el.thinkingMenu.inert = thinkingUnavailable;
-  el.thinkingTrigger.setAttribute("aria-disabled", thinkingUnavailable ? "true" : "false");
+  el.thinkingMenu.classList.remove("is-unavailable");
+  el.thinkingMenu.inert = false;
+  el.thinkingTrigger.setAttribute("aria-disabled", "false");
   el.thinkingTrigger.title = thinkingUnavailable
-    ? "Thinking depth controls are not available for this provider. The model uses its default setting."
+    ? "This model may ignore the thinking setting and use its own default."
     : "Applies to written replies and single-frame questions. Live voice and video use their real-time mode.";
   if (el.voicePreferenceNote) {
     el.voicePreferenceNote.textContent = configured && !state.providerCapabilities.cloudSpeech
@@ -1522,6 +1535,7 @@ async function refreshKeyStatus() {
 }
 
 function showToast(message) {
+  sfx("notify");
   el.toast.textContent = message;
   el.toast.classList.add("visible");
   window.clearTimeout(state.toastTimer);
@@ -1640,7 +1654,7 @@ function renderMessage(message, options) {
   if (message.role !== "user") {
     const avatar = document.createElement("div");
     avatar.className = "message-avatar";
-    avatar.appendChild(svgIcon("i-asterisk"));
+    avatar.appendChild(logoAvatar());
     avatar.setAttribute("aria-hidden", "true");
     item.appendChild(avatar);
   }
@@ -1648,6 +1662,7 @@ function renderMessage(message, options) {
   content.className = "message-content";
   const bubble = document.createElement("div");
   bubble.className = "message-bubble";
+  if (opts.loading) item.classList.add("is-loading");
   if (opts.loading) {
     bubble.innerHTML = '<div class="typing-row"><span></span><span></span><span></span><b>vyoiōn is thinking</b></div>';
   } else if (message.role === "user") {
@@ -1707,6 +1722,7 @@ function updateConversationFollow(scroller) {
 }
 
 function renderConnectionError(message) {
+  sfx("error");
   const item = document.createElement("article");
   item.className = "message connection-error";
   item.setAttribute("role", "alert");
@@ -2379,13 +2395,15 @@ async function streamResponse(contents, onText, onSlow, memoryContext) {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: contents, thinkingLevel: thinkingLevel, voiceGender: state.voiceGender, spokenReply: state.mode === "voice", feature: state.mode, memoryContext: memoryContext || "" }),
+        body: JSON.stringify({ contents: withStyleNote(contents), profileContext: profileContext(), thinkingLevel: thinkingLevel, voiceGender: state.voiceGender, spokenReply: state.mode === "voice", feature: state.mode, memoryContext: memoryContext || "" }),
         signal: controller.signal
       });
       if (!response.ok) {
         let payload = {};
         try { payload = await response.json(); } catch (_) {}
-        throw new Error(apiErrorMessage(payload, response.status));
+        const failure = new Error(apiErrorMessage(payload, response.status));
+        failure.status = response.status;
+        throw failure;
       }
       if (!response.body) {
         const payload = await response.json();
@@ -2450,7 +2468,50 @@ async function streamResponse(contents, onText, onSlow, memoryContext) {
       controller.abort();
     }
   }
-  return requestAtLevel(state.thinkingLevel);
+  if (!state.noThinking) state.noThinking = new Set();
+  const thinkKey = String(state.provider) + "|" + String(el.modelSelect.value || "");
+  const firstLevel = state.noThinking.has(thinkKey) ? "none" : state.thinkingLevel;
+  try {
+    return await requestAtLevel(firstLevel);
+  } catch (error) {
+    if (firstLevel !== "none" && error && error.status === 400 && /think|reasoning/i.test(String(error.message))) {
+      state.noThinking.add(thinkKey);
+      showToast("This model has no thinking setting, so it used its default.");
+      return requestAtLevel("none");
+    }
+    throw error;
+  }
+}
+
+function withStyleNote(contents) {
+  try {
+    const last = contents[contents.length - 1];
+    if (!last || last.role !== "user") return contents;
+    const said = (last.parts || []).map(function (part) { return part.text || ""; }).join(" ").trim();
+    if (said.length < 14) return contents;
+    if (/^(hi+|hey+|hello+|yo+|sup|thanks?|thank you|ok(ay)?|cool|bye)\b[\s\S]{0,24}$/i.test(said)) return contents;
+    const note = "(Style note for the assistant: after answering, end with one to three specific follow-up questions about my situation, as plain sentences with no heading or list. Do not mention this note.)";
+    const copy = contents.slice(0, -1);
+    copy.push({ role: last.role, parts: (last.parts || []).concat([{ text: note }]) });
+    return copy;
+  } catch (_) { return contents; }
+}
+
+function dropUnavailableModel(error) {
+  if (!error || (error.status !== 404 && error.status !== 429)) return;
+  const id = String(el.modelSelect.value || "");
+  if (!id || state.providerModels.length < 2) return;
+  const gone = state.providerModels.find(function (model) { return String(model.id) === id; });
+  state.providerModels = state.providerModels.filter(function (model) { return String(model.id) !== id; });
+  Array.from(el.modelSelect.options).forEach(function (option) { if (option.value === id) option.remove(); });
+  const next = state.providerModels[0];
+  renderModelMenu();
+  if (!next) return;
+  selectProviderModel(String(next.id)).then(function () {
+    el.modelSelect.value = String(next.id);
+    renderModelMenu();
+    showToast(String((gone && gone.name) || id) + " is not responding, so I switched to " + String(next.name || next.id) + ".");
+  }).catch(function () {});
 }
 
 function syncComposerAction() {
@@ -2529,7 +2590,7 @@ async function sendMessage(explicitText, frameAttachment) {
   const reportContextAttachments = !attachments.length && !utilityIntent && shouldReuseReportContext(messageText)
     ? state.recentReportAttachments
     : [];
-  if (!state.keyReady && !utilityIntent) {
+  if (!state.keyReady && !utilityIntent && !(await serverHasKey())) {
     openSettings();
     el.dialogStatus.textContent = "Add your cloud API key to start chatting.";
     return;
@@ -2555,6 +2616,7 @@ async function sendMessage(explicitText, frameAttachment) {
   state.attachments = [];
   renderAttachments();
   renderMessage(userMessage, { forceScroll: true });
+  sfx("send");
   updateWelcome();
   if (utilityIntent && handleUtilityRequest(text || messageText, attachments, userMessage, null, utilityIntent)) return;
   const apiContents = buildContents(attachments.length ? attachments : reportContextAttachments);
@@ -2588,6 +2650,7 @@ async function sendMessage(explicitText, frameAttachment) {
       speakReply(answer, rendered.bubble);
     } else {
       renderMessage(assistantMessage);
+      if (state.mode === "text") sfx("incoming");
     }
   } catch (error) {
     if (state.stopRequested) {
@@ -2603,6 +2666,7 @@ async function sendMessage(explicitText, frameAttachment) {
     pending.item.remove();
     const message = error && error.message ? error.message : "Something went wrong. Please try again.";
     renderConnectionError(message);
+    dropUnavailableModel(error);
     showToast(slowTimerFired ? "The connection took longer than usual." : "Couldn’t get a reply. See the connection notice.");
     if (state.mode === "voice") { el.voiceState.textContent = "I couldn’t connect"; el.voiceHint.textContent = message; }
   } finally {
@@ -2639,6 +2703,7 @@ async function startCamera() {
   }
   try {
     stopCamera();
+    sfx("connecting");
     const video = state.cameraDeviceId ? { deviceId: { exact: state.cameraDeviceId } } : { facingMode: "user" };
     const stream = await navigator.mediaDevices.getUserMedia({ video: video, audio: false });
     state.cameraStream = stream;
@@ -2646,7 +2711,9 @@ async function startCamera() {
     await el.cameraVideo.play();
     await refreshCameraDevices();
     setCameraLive(true, "Preview only. Video is shared only while live chat is connected or when you send a frame.");
+    sfx("connected");
   } catch (error) {
+    sfx("error");
     const message = error && error.name === "NotAllowedError" ? "Camera access was not allowed. You can still type or attach an image." : "Could not start the camera. Check that it is connected and not in use.";
     el.cameraNote.textContent = message;
     el.cameraNote.classList.add("error");
@@ -2656,6 +2723,7 @@ async function startCamera() {
 function stopCamera() {
   if (state.liveMode === "video") stopLiveSession();
   if (state.cameraStream) {
+    sfx("end");
     state.cameraStream.getTracks().forEach(function (track) { track.stop(); });
     state.cameraStream = null;
   }
@@ -3081,7 +3149,7 @@ async function requestLiveToken() {
   const response = await fetch("/api/live-token", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ voiceGender: state.voiceGender, feature: state.mode, memoryContext: memoryContext, recentContext: recentContext })
+    body: JSON.stringify({ voiceGender: state.voiceGender, feature: state.mode, profileContext: profileContext(), memoryContext: memoryContext, recentContext: recentContext })
   });
   let result = {};
   try { result = await response.json(); } catch (_) {}
@@ -3165,6 +3233,7 @@ function captureLiveFrame() {
 function stopLiveSession() {
   state.liveAttempt++;
   const previousMode = state.liveMode;
+  if (previousMode && state.liveReady) sfx("end");
   finishLiveAssistantTurn();
   if (state.liveVideoTimer) { window.clearInterval(state.liveVideoTimer); state.liveVideoTimer = 0; }
   const socket = state.liveSocket;
@@ -3227,6 +3296,7 @@ async function startLiveSession(mode) {
   if (mode === "voice") updateVoiceCopy();
   else { el.videoLiveToggle.disabled = true; el.videoLiveToggle.textContent = "Connecting…"; }
   setStatus("Connecting to live chat", true);
+  sfx("connecting");
   try {
     if (Object.keys(state.memoryRefreshes).length) {
       setStatus("Bringing forward details from your previous chat…", true);
@@ -3250,6 +3320,7 @@ async function startLiveSession(mode) {
     state.listening = true;
     ensureReactiveVisualLoop();
     setStatus("Live conversation active", false);
+    sfx("connected");
     if (mode === "voice") {
       el.micToggle.classList.add("listening");
       el.micToggle.setAttribute("aria-label", "End voice chat");
@@ -3263,8 +3334,9 @@ async function startLiveSession(mode) {
     }
   } catch (error) {
     if (attempt === state.liveAttempt) {
-      showToast(microphoneStartError(error));
       stopLiveSession();
+      sfx("error");
+      showToast(microphoneStartError(error));
       setStatus("Ready when you are", false);
     }
   }
@@ -3452,6 +3524,7 @@ async function speakReply(text, bubble) {
   const speechToken = state.voiceSpeechToken;
   if (bubble) bubble.innerHTML = safeMarkdown(speechText);
   if (!speechText) return;
+  sfx("play");
 
   const controller = new AbortController();
   state.speechRequestController = controller;
@@ -3712,7 +3785,7 @@ el.onboardingDismiss.addEventListener("click", finishOnboarding);
 document.getElementById("settings-open").addEventListener("click", openSettings);
 document.getElementById("notice-settings").addEventListener("click", openSettings);
 document.getElementById("key-shortcut").addEventListener("click", openSettings);
-document.getElementById("about-open").addEventListener("click", openSettings);
+document.getElementById("about-open").addEventListener("click", function () { openSettings(); scrollSettingsTo("about-section"); });
 el.voiceGender.addEventListener("change", function () { setVoiceGender(el.voiceGender.value, true); });
 el.microphoneSelect.addEventListener("change", function () {
   stopMicrophoneTest(false);
@@ -3781,6 +3854,7 @@ document.getElementById("key-form").addEventListener("submit", async function (e
     el.dialogStatus.textContent = "Choose a saved key above, enter a key, or enter a Base URL (a key is optional with a Base URL).";
     return;
   }
+  const before = { ids: Array.from(el.savedKeySelect.options).map(function (o) { return o.value; }).filter(Boolean), previousId: el.savedKeySelect.value || "" };
   const saveButton = document.getElementById("save-key-button");
   saveButton.disabled = true;
   saveButton.textContent = "Verifying…";
@@ -3792,7 +3866,7 @@ document.getElementById("key-form").addEventListener("submit", async function (e
     if (!configured) throw new Error("Paste a fresh replacement key first.");
     state.keyReady = false;
     updateWelcome();
-    const verification = await verifyKeyAccess();
+    const verification = await verifyKeyAccess(true);
     renderProviderModels(verification.models, verification.model);
     state.keyReady = true;
     updateProviderCapabilities(verification.capabilities);
@@ -3804,18 +3878,12 @@ document.getElementById("key-form").addEventListener("submit", async function (e
     setStatus("Ready when you are", false);
     window.setTimeout(closeSettings, 300);
   } catch (error) {
-    if (error && error.invalidKey) {
-      state.keyReady = false;
-      updateProviderCapabilities({});
-      updateWelcome();
-      try { await refreshSavedKeys(); } catch (_) {}
-      el.dialogStatus.textContent = (error.message || "This key could not be verified.") + " It remains saved; choose a different key or enter a working one.";
-    } else {
-      state.keyReady = await savedProfileHasModel();
-      if (!state.keyReady) updateProviderCapabilities({});
-      updateWelcome();
-      el.dialogStatus.textContent = (error && error.message ? error.message : "The cloud check did not finish.") + (state.keyReady ? " The key and its last verified model are saved on this PC; you can retry later." : " The key is saved on this PC, but verify it before starting chat.");
-    }
+    const discarded = await discardUnverifiedKey(before);
+    state.keyReady = await serverHasKey();
+    if (!state.keyReady) updateProviderCapabilities({});
+    updateWelcome();
+    const reason = error && error.message ? error.message : "The cloud check did not finish.";
+    el.dialogStatus.textContent = discarded ? reason + " This key was not saved." : reason;
     el.dialogStatus.classList.add("error");
   } finally {
     saveButton.disabled = false;
@@ -3836,7 +3904,7 @@ el.savedKeySelect.addEventListener("change", async function () {
     updateProviderCapabilities(selectedProfile.capabilities || {});
     state.keyReady = false;
     updateWelcome();
-    const verification = await verifyKeyAccess();
+    const verification = await verifyKeyAccess(true);
     renderProviderModels(verification.models, verification.model);
     state.keyReady = true;
     updateProviderCapabilities(verification.capabilities);
@@ -3847,7 +3915,7 @@ el.savedKeySelect.addEventListener("change", async function () {
     el.dialogStatus.classList.remove("error");
     setStatus("Ready when you are", false);
   } catch (error) {
-    state.keyReady = !(error && error.invalidKey) && await savedProfileHasModel();
+    state.keyReady = await serverHasKey();
     if (!state.keyReady) updateProviderCapabilities({});
     updateWelcome();
     el.dialogStatus.textContent = (error && error.message ? error.message : "Could not verify the selected key.") + (error && error.invalidKey ? " It is still saved; choose another key or add a new one." : state.keyReady ? " The key and its last verified model remain available; you can retry later." : " The key is saved, but verify it before starting chat.");
@@ -3900,7 +3968,7 @@ document.getElementById("forget-key").addEventListener("click", async function (
     const configured = await removeSavedKey(id);
     if (configured) {
       state.keyReady = false;
-      const verification = await verifyKeyAccess();
+      const verification = await verifyKeyAccess(true);
       renderProviderModels(verification.models, verification.model);
       state.keyReady = true;
       updateProviderCapabilities(verification.capabilities);
@@ -3911,7 +3979,7 @@ document.getElementById("forget-key").addEventListener("click", async function (
     }
     el.dialogStatus.classList.remove("error");
   } catch (error) {
-    if (error && error.invalidKey) state.keyReady = false;
+    state.keyReady = await serverHasKey();
     updateWelcome();
     el.dialogStatus.textContent = (error && error.message ? error.message : "Could not check the remaining key.") + " The selected key was removed; choose another saved key or add a new one.";
     el.dialogStatus.classList.add("error");
@@ -4025,7 +4093,7 @@ window.addEventListener("beforeunload", function () { persistChatsNow(); stopCam
 try { if (localStorage.getItem("vyoion.voiceGender") === "male") state.voiceGender = "male"; } catch (_) {}
 try { state.microphoneDeviceId = localStorage.getItem("vyoion.microphoneDeviceId") || ""; } catch (_) {}
 try { state.cameraDeviceId = localStorage.getItem("vyoion.cameraDeviceId") || ""; } catch (_) {}
-try { setTheme(localStorage.getItem("vyoion.theme") || "dark", false); } catch (_) { setTheme("dark", false); }
+try { setTheme(localStorage.getItem("vyoion.theme") || "light", false); } catch (_) { setTheme("light", false); }
 try { state.thinkingLevel = localStorage.getItem("vyoion.thinkingLevel") || "off"; } catch (_) { state.thinkingLevel = "off"; }
 state.restoringHistory = true;
 initializeChatStorage();
@@ -4041,7 +4109,625 @@ updateWelcome();
 refreshKeyStatus();
 initializeOrb();
 initializeScrollReveals();
+/* ===== v4: logo avatar, health profile, key flows ===== */
+function logoAvatar() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 200 160");
+  svg.setAttribute("class", "avatar-logo");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", "#vy-logo");
+  svg.appendChild(use);
+  return svg;
+}
+
+const PROFILE_KEY = "vyoion.healthProfile";
+const PROFILE_STATE_KEY = "vyoion.profileState";
+const profileUi = { index: 0, answers: null, then: null };
+function pEl(id) { return document.getElementById(id); }
+
+function emptyAnswers() {
+  return { age: "", sex: "", weightValue: "", weightUnit: "kg", heightUnit: "cm", heightCm: "", heightFt: "", heightIn: "", blood: "", allergies: [], allergyOther: "", conditions: [], conditionOther: "", diabetes: "", medications: "", notes: "" };
+}
+function readProfile() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
+    if (raw && raw.answers && typeof raw.answers === "object") return Object.assign(emptyAnswers(), raw.answers);
+  } catch (_) {}
+  return null;
+}
+function profileHandled() {
+  try { const s = localStorage.getItem(PROFILE_STATE_KEY); return s === "done" || s === "skipped"; } catch (_) { return true; }
+}
+function cleanText(value, max) {
+  return String(value == null ? "" : value).replace(/[\u0000-\u001f<>]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max || 240);
+}
+function heightInCm(a) {
+  if (a.heightUnit === "ft") {
+    const ft = parseFloat(a.heightFt), inch = parseFloat(a.heightIn || "0");
+    if (ft > 0 && ft < 9) return Math.round((ft * 12 + (inch > 0 && inch < 12 ? inch : 0)) * 2.54);
+    return 0;
+  }
+  const cm = parseFloat(a.heightCm);
+  return cm >= 30 && cm <= 260 ? Math.round(cm) : 0;
+}
+function weightInKg(a) {
+  const w = parseFloat(a.weightValue);
+  if (!(w > 0 && w < 700)) return 0;
+  return Math.round((a.weightUnit === "lb" ? w * 0.45359237 : w) * 10) / 10;
+}
+function listWithOther(list, other) {
+  const items = (list || []).filter(function (item) { return item !== "None"; }).map(function (item) { return cleanText(item, 60); });
+  const extra = cleanText(other, 160);
+  if (extra) items.push(extra);
+  if (!items.length && (list || []).indexOf("None") >= 0) return "None";
+  return items.join(", ");
+}
+function profileLines(a) {
+  const lines = [];
+  const age = parseInt(a.age, 10);
+  if (age >= 0 && age <= 120) lines.push(["Age", age + " years"]);
+  if (a.sex) lines.push(["Sex", cleanText(a.sex, 30)]);
+  const kg = weightInKg(a);
+  if (kg) lines.push(["Weight", kg + " kg"]);
+  const cm = heightInCm(a);
+  if (cm) lines.push(["Height", cm + " cm"]);
+  if (kg && cm) lines.push(["BMI", (kg / Math.pow(cm / 100, 2)).toFixed(1)]);
+  if (a.blood) lines.push(["Blood group", cleanText(a.blood, 20)]);
+  const allergies = listWithOther(a.allergies, a.allergyOther);
+  if (allergies) lines.push(["Allergies", allergies === "None" ? "none reported" : allergies]);
+  const conditions = listWithOther(a.conditions, a.conditionOther);
+  if (conditions) lines.push(["Regular conditions", conditions === "None" ? "none reported" : conditions]);
+  if (a.diabetes) lines.push(["Diabetes", cleanText(a.diabetes, 40)]);
+  const meds = cleanText(a.medications, 400);
+  if (meds) lines.push(["Regular medicines", meds]);
+  const notes = cleanText(a.notes, 400);
+  if (notes) lines.push(["Other notes", notes]);
+  return lines;
+}
+function profileContext() {
+  const a = readProfile();
+  if (!a) return "";
+  return profileLines(a).map(function (line) { return "- " + line[0] + ": " + line[1]; }).join("\n");
+}
+
+const PROFILE_QS = [
+  { key: "age", type: "age", title: "How old are you?", hint: "Doses and health risks change with age." },
+  { key: "sex", type: "chips", title: "What's your sex?", hint: "Some advice and medicines depend on it.", options: ["Female", "Male", "Other", "Prefer not to say"] },
+  { key: "weight", type: "weight", title: "What's your weight?", hint: "Used to fit medicine and nutrition guidance to you." },
+  { key: "height", type: "height", title: "And your height?", hint: "Together with weight it gives your BMI." },
+  { key: "blood", type: "chips", title: "What's your blood group?", hint: "Helpful for reports and emergencies.", options: ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Not sure"] },
+  { key: "allergies", type: "multi", other: "allergyOther", title: "Do you have any allergies?", hint: "Medicines, foods, dust, latex. vyoiōn will steer clear of them.", options: ["None", "Penicillin", "Sulfa drugs", "Aspirin / NSAIDs", "Peanuts", "Dairy", "Eggs", "Dust", "Pollen", "Latex"], otherLabel: "Anything else you're allergic to" },
+  { key: "conditions", type: "multi", other: "conditionOther", title: "Any condition you live with regularly?", hint: "Pick all that apply, or add your own.", options: ["None", "High blood pressure", "Asthma", "Thyroid", "Heart condition", "Kidney disease", "Liver disease", "PCOS / PCOD", "Epilepsy", "Migraine"], otherLabel: "Another condition" },
+  { key: "diabetes", type: "chips", title: "Are you diabetic?", hint: "This changes food, medicine and lab advice.", options: ["No", "Type 1", "Type 2", "Pre-diabetic", "Gestational", "Not sure"] },
+  { key: "medications", type: "text", title: "Which medicines do you take regularly?", hint: "Name and dose if you know it. Include supplements.", placeholder: "e.g. Metformin 500 mg twice daily", none: true },
+  { key: "notes", type: "text", title: "Anything else vyoiōn should always keep in mind?", hint: "Pregnancy, past surgeries, smoking, alcohol, diet. Optional.", placeholder: "Anything that matters for your health" }
+];
+
+function qAnswered(q, a) {
+  switch (q.type) {
+    case "age": { const n = parseInt(a.age, 10); return n >= 0 && n <= 120; }
+    case "weight": return weightInKg(a) > 0;
+    case "height": return heightInCm(a) > 0;
+    case "chips": return Boolean(a[q.key]);
+    case "multi": return (a[q.key] || []).length > 0 || cleanText(a[q.other]).length > 0;
+    case "text": return cleanText(a[q.key]).length > 0;
+    default: return true;
+  }
+}
+
+function chipRow(options, isOn, onPick) {
+  const row = document.createElement("div");
+  row.className = "p-chips";
+  options.forEach(function (label) {
+    const chip = document.createElement("button");
+    chip.type = "button"; chip.className = "pchip"; chip.textContent = label;
+    chip.setAttribute("aria-pressed", isOn(label) ? "true" : "false");
+    chip.addEventListener("click", function () { onPick(label); row.querySelectorAll(".pchip").forEach(function (c) { c.setAttribute("aria-pressed", isOn(c.textContent) ? "true" : "false"); }); refreshProfileNav(); });
+    row.appendChild(chip);
+  });
+  return row;
+}
+function inputEl(opts) {
+  const input = document.createElement(opts.area ? "textarea" : "input");
+  if (!opts.area) { input.type = opts.type || "text"; if (opts.inputmode) input.inputMode = opts.inputmode; }
+  if (opts.min != null) input.min = opts.min;
+  if (opts.max != null) input.max = opts.max;
+  if (opts.step) input.step = opts.step;
+  input.placeholder = opts.placeholder || "";
+  input.autocomplete = "off"; input.spellcheck = false;
+  input.setAttribute("aria-label", opts.label || "Answer");
+  input.value = opts.value || "";
+  input.addEventListener("input", function () { opts.onInput(input.value); refreshProfileNav(); });
+  if (!opts.area) input.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); if (!pEl("profile-next").disabled) pEl("profile-next").click(); } });
+  return input;
+}
+function unitChips(units, current, onPick) {
+  return chipRow(units, function (u) { return current() === u; }, onPick);
+}
+
+function renderProfileCard(q, index) {
+  const a = profileUi.answers;
+  const card = document.createElement("section");
+  card.className = "profile-card";
+  card.setAttribute("aria-label", "Question " + (index + 1));
+  const step = document.createElement("small");
+  step.textContent = q.type === "review" ? "All set" : "Question " + (index + 1) + " of " + PROFILE_QS.length;
+  const h = document.createElement("h3");
+  h.textContent = q.title || "Here's what vyoiōn will remember";
+  card.append(step, h);
+  if (q.hint) { const p = document.createElement("p"); p.className = "p-hint"; p.textContent = q.hint; card.appendChild(p); }
+  if (q.type === "age") {
+    card.appendChild(inputEl({ type: "number", inputmode: "numeric", min: 0, max: 120, placeholder: "Your age in years", label: "Age", value: a.age, onInput: function (v) { a.age = v; } }));
+  } else if (q.type === "weight") {
+    const row = document.createElement("div"); row.className = "p-row";
+    row.appendChild(inputEl({ type: "number", inputmode: "decimal", min: 1, max: 700, step: "any", placeholder: "Weight", label: "Weight", value: a.weightValue, onInput: function (v) { a.weightValue = v; } }));
+    row.appendChild(unitChips(["kg", "lb"], function () { return a.weightUnit; }, function (u) { a.weightUnit = u; }));
+    card.appendChild(row);
+  } else if (q.type === "height") {
+    const holder = document.createElement("div"); holder.className = "p-row";
+    function drawHeight() {
+      holder.replaceChildren();
+      if (a.heightUnit === "ft") {
+        holder.appendChild(inputEl({ type: "number", inputmode: "numeric", min: 1, max: 8, placeholder: "ft", label: "Feet", value: a.heightFt, onInput: function (v) { a.heightFt = v; } }));
+        holder.appendChild(inputEl({ type: "number", inputmode: "numeric", min: 0, max: 11, placeholder: "in", label: "Inches", value: a.heightIn, onInput: function (v) { a.heightIn = v; } }));
+      } else {
+        holder.appendChild(inputEl({ type: "number", inputmode: "numeric", min: 30, max: 260, placeholder: "Height in cm", label: "Height in centimetres", value: a.heightCm, onInput: function (v) { a.heightCm = v; } }));
+      }
+      holder.appendChild(unitChips(["cm", "ft"], function () { return a.heightUnit; }, function (u) { a.heightUnit = u; drawHeight(); }));
+    }
+    drawHeight();
+    card.appendChild(holder);
+  } else if (q.type === "chips") {
+    card.appendChild(chipRow(q.options, function (o) { return a[q.key] === o; }, function (o) { a[q.key] = a[q.key] === o ? "" : o; }));
+  } else if (q.type === "multi") {
+    card.appendChild(chipRow(q.options, function (o) { return (a[q.key] || []).indexOf(o) >= 0; }, function (o) {
+      let list = (a[q.key] || []).slice();
+      const at = list.indexOf(o);
+      if (at >= 0) list.splice(at, 1);
+      else { if (o === "None") { list = []; a[q.other] = ""; const field = card.querySelector("input.p-other"); if (field) field.value = ""; } else list = list.filter(function (x) { return x !== "None"; }); list.push(o); }
+      a[q.key] = list;
+    }));
+    const other = inputEl({ type: "text", placeholder: q.otherLabel || "Something else", label: q.otherLabel || "Other", value: a[q.other], onInput: function (v) { a[q.other] = v; if (cleanText(v) && (a[q.key] || []).indexOf("None") >= 0) { a[q.key] = a[q.key].filter(function (x) { return x !== "None"; }); card.querySelectorAll(".pchip").forEach(function (c) { c.setAttribute("aria-pressed", a[q.key].indexOf(c.textContent) >= 0 ? "true" : "false"); }); } } });
+    other.classList.add("p-other"); other.style.fontSize = "15px";
+    card.appendChild(other);
+  } else if (q.type === "text") {
+    card.appendChild(inputEl({ area: true, placeholder: q.placeholder, label: q.title, value: a[q.key], onInput: function (v) { a[q.key] = v; } }));
+    if (q.none) card.appendChild(chipRow(["I take none"], function () { return a[q.key] === "None"; }, function () { const area = card.querySelector("textarea"); a[q.key] = a[q.key] === "None" ? "" : "None"; area.value = a[q.key] === "None" ? "" : a[q.key]; }));
+  } else if (q.type === "review") {
+    const box = document.createElement("div"); box.className = "p-review"; box.id = "profile-review"; card.appendChild(box);
+  }
+  return card;
+}
+function fillReview() {
+  const box = pEl("profile-review");
+  if (!box) return;
+  box.replaceChildren();
+  const lines = profileLines(profileUi.answers);
+  if (!lines.length) { const p = document.createElement("div"); p.textContent = "You didn't answer anything, so vyoiōn will answer in general terms. You can add details later in Settings."; box.appendChild(p); return; }
+  lines.forEach(function (line) { const row = document.createElement("div"); const b = document.createElement("b"); b.textContent = line[0] + ": "; row.append(b, document.createTextNode(line[1])); box.appendChild(row); });
+}
+function buildProfileCards() {
+  const track = pEl("profile-track"), prog = pEl("profile-progress");
+  track.replaceChildren(); prog.replaceChildren();
+  PROFILE_QS.concat([{ type: "review" }]).forEach(function (q, i) {
+    track.appendChild(renderProfileCard(q, i));
+    prog.appendChild(document.createElement("i"));
+  });
+}
+function refreshProfileNav() {
+  const i = profileUi.index, last = PROFILE_QS.length;
+  const next = pEl("profile-next"), skip = pEl("profile-skip"), back = pEl("profile-back");
+  const onReview = i === last;
+  const answered = onReview || qAnswered(PROFILE_QS[i], profileUi.answers);
+  next.textContent = onReview ? "Save and start" : "Continue";
+  next.disabled = !answered;
+  skip.hidden = onReview || answered;
+  back.style.visibility = i === 0 ? "hidden" : "visible";
+}
+function goProfile(i) {
+  const last = PROFILE_QS.length;
+  profileUi.index = Math.max(0, Math.min(last, i));
+  const track = pEl("profile-track");
+  track.style.transition = "";
+  track.style.transform = "translateX(" + (-profileUi.index * 100) + "%)";
+  Array.from(track.children).forEach(function (card, idx) { card.inert = idx !== profileUi.index; });
+  Array.from(pEl("profile-progress").children).forEach(function (dot, idx) { dot.className = idx < profileUi.index ? "done" : idx === profileUi.index ? "now" : ""; });
+  if (profileUi.index === last) fillReview();
+  refreshProfileNav();
+  window.setTimeout(function () {
+    const card = track.children[profileUi.index];
+    const field = card && card.querySelector("input:not(.p-other), textarea");
+    if (field && !(window.matchMedia && window.matchMedia("(pointer: coarse)").matches)) field.focus({ preventScroll: true });
+  }, 380);
+}
+function closeProfileDialog() {
+  const d = pEl("profile-dialog");
+  if (!d.open) return;
+  d.classList.add("closing");
+  window.setTimeout(function () { d.close(); d.classList.remove("closing"); }, 260);
+}
+function runProfileThen() { const f = profileUi.then; profileUi.then = null; if (typeof f === "function") f(); }
+function openProfile(then) {
+  profileUi.answers = readProfile() || emptyAnswers();
+  profileUi.then = then || null;
+  buildProfileCards();
+  const d = pEl("profile-dialog");
+  if (!d.open) d.showModal();
+  goProfile(0);
+}
+function finishProfile() {
+  try {
+    localStorage.setItem(PROFILE_KEY, JSON.stringify({ v: 1, answers: profileUi.answers, updated: Date.now() }));
+    localStorage.setItem(PROFILE_STATE_KEY, "done");
+  } catch (_) {}
+  closeProfileDialog();
+  showToast("Saved. vyoiōn will use this in every answer.");
+  renderProfileSettings(); renderProfileChip();
+  runProfileThen();
+}
+function laterProfile() {
+  try { if (!readProfile()) localStorage.setItem(PROFILE_STATE_KEY, "skipped"); } catch (_) {}
+  closeProfileDialog();
+  renderProfileSettings(); renderProfileChip();
+  runProfileThen();
+}
+function renderProfileSettings() {
+  const box = pEl("profile-summary");
+  if (!box) return;
+  box.replaceChildren();
+  const a = readProfile();
+  const lines = a ? profileLines(a) : [];
+  if (!lines.length) { const p = document.createElement("div"); p.textContent = "Not set up yet. vyoiōn answers in general terms until you add your details."; box.appendChild(p); }
+  lines.forEach(function (line) { const row = document.createElement("div"); const b = document.createElement("b"); b.textContent = line[0] + ": "; row.append(b, document.createTextNode(line[1])); box.appendChild(row); });
+  pEl("profile-edit").textContent = a ? "Edit" : "Set up";
+  pEl("profile-delete").hidden = !a;
+}
+function renderProfileChip() {
+  const chip = pEl("profile-chip");
+  if (!chip) return;
+  chip.hidden = false;
+  chip.textContent = readProfile() ? "Personalized for you · Edit" : "Personalize vyoiōn";
+}
+function afterDisclaimer() {
+  if (!profileHandled()) openProfile(showOnboarding);
+  else showOnboarding();
+}
+
+pEl("profile-next").addEventListener("click", function () { if (profileUi.index >= PROFILE_QS.length) finishProfile(); else goProfile(profileUi.index + 1); });
+pEl("profile-back").addEventListener("click", function () { goProfile(profileUi.index - 1); });
+pEl("profile-skip").addEventListener("click", function () { goProfile(profileUi.index + 1); });
+pEl("profile-later").addEventListener("click", laterProfile);
+pEl("profile-dialog").addEventListener("cancel", function (event) { event.preventDefault(); laterProfile(); });
+pEl("profile-edit").addEventListener("click", function () { openProfile(null); });
+pEl("profile-chip").addEventListener("click", function () { openProfile(null); });
+pEl("profile-delete").addEventListener("click", function () {
+  if (!window.confirm("Delete your health profile from this device? vyoiōn will go back to general answers.")) return;
+  try { localStorage.removeItem(PROFILE_KEY); localStorage.setItem(PROFILE_STATE_KEY, "skipped"); } catch (_) {}
+  renderProfileSettings(); renderProfileChip();
+  showToast("Health profile deleted.");
+});
+(function bindProfileSwipe() {
+  const vp = pEl("profile-viewport");
+  let startX = 0, dx = 0, active = false;
+  vp.addEventListener("pointerdown", function (e) {
+    if (e.target.closest("input, textarea, select, button")) return;
+    active = true; startX = e.clientX; dx = 0;
+    pEl("profile-track").style.transition = "none";
+    try { vp.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  vp.addEventListener("pointermove", function (e) {
+    if (!active) return;
+    dx = e.clientX - startX;
+    pEl("profile-track").style.transform = "translateX(calc(" + (-profileUi.index * 100) + "% + " + dx + "px))";
+  });
+  function end() {
+    if (!active) return;
+    active = false;
+    if (dx < -70) goProfile(profileUi.index + 1);
+    else if (dx > 70) goProfile(profileUi.index - 1);
+    else goProfile(profileUi.index);
+  }
+  vp.addEventListener("pointerup", end);
+  vp.addEventListener("pointercancel", end);
+})();
+document.addEventListener("keydown", function (event) {
+  const d = pEl("profile-dialog");
+  if (!d.open || event.target.closest("input, textarea")) return;
+  if (event.key === "ArrowRight" && !pEl("profile-next").disabled) goProfile(profileUi.index + 1);
+  if (event.key === "ArrowLeft") goProfile(profileUi.index - 1);
+});
+renderProfileSettings();
+renderProfileChip();
+
+/* ----- settings: jump to a section inside the dialog ----- */
+function scrollSettingsTo(id) {
+  window.setTimeout(function () {
+    const target = pEl(id);
+    if (!target) return;
+    let box = target.parentElement;
+    while (box && box !== document.body && !(box.scrollHeight > box.clientHeight + 4 && /(auto|scroll)/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+    if (!box || box === document.body) return;
+    const t = target.getBoundingClientRect(), b = box.getBoundingClientRect();
+    box.scrollTo({ top: box.scrollTop + (t.top - b.top) - 24, behavior: "smooth" });
+  }, 420);
+}
+
+/* ----- keys: never keep an unverified key, and never loop back to Settings ----- */
+async function serverHasKey() {
+  try {
+    const response = await fetch("/api/status", { cache: "no-store" });
+    if (!response.ok) return false;
+    const status = await response.json();
+    if (status && status.configured) {
+      state.keyReady = true;
+      state.provider = String(status.provider || state.provider);
+      updateWelcome();
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+async function discardUnverifiedKey(before) {
+  try {
+    const ids = Array.from(el.savedKeySelect.options).map(function (o) { return o.value; }).filter(Boolean);
+    const added = ids.filter(function (id) { return before.ids.indexOf(id) < 0; });
+    if (!added.length) return false;
+    for (const id of added) await removeSavedKey(id);
+    if (before.previousId) { try { await selectSavedKey(before.previousId); } catch (_) {} }
+    try { await refreshSavedKeys(before.previousId || ""); } catch (_) {}
+    return true;
+  } catch (_) { return false; }
+}
+
+/* ---------- UI sounds: tiny synthesized cues, no audio files ---------- */
+const vySound = (function () {
+  let ctx = null, last = {};
+  function enabled() { try { return localStorage.getItem("vyoion.sounds") !== "off"; } catch (_) { return true; } }
+  function context() {
+    if (!ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; try { ctx = new C({ latencyHint: "interactive" }); } catch (_) { return null; } }
+    if (ctx.state === "suspended") ctx.resume().catch(function () {});
+    return ctx;
+  }
+  function tone(c, freq, at, dur, vol, type, slideTo) {
+    const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + at;
+    o.type = type || "sine";
+    o.frequency.setValueAtTime(freq, t);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(c.destination);
+    o.start(t); o.stop(t + dur + 0.03);
+  }
+  const SOUNDS = {
+    tick:       function (c) { tone(c, 1900, 0, 0.035, 0.03, "sine", 1300); },
+    send:       function (c) { tone(c, 520, 0, 0.1, 0.055, "sine", 820); },
+    incoming:   function (c) { tone(c, 660, 0, 0.11, 0.06, "triangle"); tone(c, 990, 0.085, 0.16, 0.055, "sine"); },
+    notify:     function (c) { tone(c, 760, 0, 0.1, 0.045, "sine", 900); },
+    error:      function (c) { tone(c, 340, 0, 0.16, 0.075, "triangle", 250); tone(c, 240, 0.14, 0.24, 0.075, "triangle", 170); },
+    connecting: function (c) { tone(c, 440, 0, 0.09, 0.04, "sine"); tone(c, 554, 0.11, 0.09, 0.04, "sine"); tone(c, 659, 0.22, 0.11, 0.04, "sine"); },
+    connected:  function (c) { tone(c, 523, 0, 0.16, 0.06, "sine"); tone(c, 784, 0.1, 0.3, 0.06, "sine"); tone(c, 1568, 0.1, 0.2, 0.012, "sine"); },
+    end:        function (c) { tone(c, 659, 0, 0.12, 0.05, "sine"); tone(c, 440, 0.1, 0.22, 0.05, "sine"); },
+    play:       function (c) { tone(c, 600, 0, 0.08, 0.045, "sine", 900); tone(c, 900, 0.07, 0.1, 0.035, "sine"); }
+  };
+  function play(name) {
+    if (!enabled() || !SOUNDS[name]) return;
+    const now = performance.now(), gap = name === "tick" ? 45 : 120;
+    if (last[name] && now - last[name] < gap) return;
+    last[name] = now;
+    const c = context();
+    if (c) { try { SOUNDS[name](c); } catch (_) {} }
+  }
+  const unlock = function () { context(); document.removeEventListener("pointerdown", unlock, true); document.removeEventListener("keydown", unlock, true); };
+  document.addEventListener("pointerdown", unlock, true);
+  document.addEventListener("keydown", unlock, true);
+  const QUIET = "#send-button, #mic-toggle, #video-live-toggle, #mic-test, #camera-start, #camera-stop";
+  document.addEventListener("pointerdown", function (event) {
+    const target = event.target instanceof Element ? event.target.closest("button, summary, select, [role='button'], [role='tab'], .pchip, input[type='checkbox'], input[type='radio']") : null;
+    if (!target || target.disabled || target.matches(QUIET) || target.closest(QUIET)) return;
+    play("tick");
+  }, true);
+  return { play: play };
+})();
+function sfx(name) { vySound.play(name); }
+
 initializeLaunchIntro(initializeHealthDisclaimer);
+
+function hideChat(id) {
+  const chat = state.chats.find(function (item) { return item.id === id; });
+  if (!chat) return;
+  if (state.busy && id === state.currentChatId) { closeChatActionMenus(); showToast("Stop the current reply before hiding this chat."); return; }
+  chat.hidden = true;
+  closeChatActionMenus();
+  if (id === state.currentChatId) startNewChat();
+  else { renderChatList(); persistChatsNow(); }
+  showToast("Chat hidden. Find it in Settings under Hidden chats.");
+}
+
+const HIDDEN_PASS_KEY = "vyoion.hiddenPass";
+const hiddenUi = { unlocked: false, fails: 0, lockedUntil: 0 };
+function hEl(id) { return document.getElementById(id); }
+function toB64(buffer) { let text = ""; new Uint8Array(buffer).forEach(function (byte) { text += String.fromCharCode(byte); }); return btoa(text); }
+function fromB64(text) { return Uint8Array.from(atob(text), function (character) { return character.charCodeAt(0); }); }
+async function derivePassHash(pass, saltBytes, iterations) {
+  const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveBits"]);
+  return toB64(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: saltBytes, iterations: iterations, hash: "SHA-256" }, material, 256));
+}
+function readHiddenPass() { try { return JSON.parse(localStorage.getItem(HIDDEN_PASS_KEY) || "null"); } catch (_) { return null; } }
+function setHiddenStatus(text, isError) { const node = hEl("hidden-status"); if (node) { node.textContent = text; node.classList.toggle("error", Boolean(isError)); } }
+function renderHiddenSection() {
+  if (!hEl("hidden-chats-section")) return;
+  const stored = readHiddenPass();
+  const unlocked = hiddenUi.unlocked && stored;
+  hEl("hidden-lock").hidden = Boolean(unlocked);
+  hEl("hidden-list").hidden = !unlocked;
+  hEl("hidden-unlocked-bar").hidden = !unlocked;
+  hEl("hidden-pass2").hidden = Boolean(stored);
+  hEl("hidden-unlock").textContent = stored ? "Unlock" : "Create passphrase";
+  hEl("hidden-forgot").hidden = !stored;
+  hEl("hidden-pass").placeholder = stored ? "Passphrase" : "New passphrase (any characters, 4+)";
+  const list = hEl("hidden-list");
+  list.replaceChildren();
+  if (!unlocked) return;
+  const hidden = state.chats.filter(function (chat) { return chat.hidden; });
+  if (!hidden.length) {
+    const empty = document.createElement("p");
+    empty.className = "voice-preference-note";
+    empty.textContent = "No hidden chats. Use the ··· menu on a chat in the sidebar and choose Hide chat.";
+    list.appendChild(empty);
+    return;
+  }
+  hidden.forEach(function (chat) {
+    const row = document.createElement("div");
+    row.className = "hidden-row";
+    const title = document.createElement("span");
+    title.className = "hidden-row-title"; title.textContent = chat.title;
+    const open = document.createElement("button");
+    open.type = "button"; open.className = "secondary-button small-action"; open.textContent = "Open";
+    open.addEventListener("click", function () { closeSettings(); setTimeout(function () { openChat(chat.id); }, 320); });
+    const unhide = document.createElement("button");
+    unhide.type = "button"; unhide.className = "secondary-button small-action"; unhide.textContent = "Unhide";
+    unhide.addEventListener("click", function () { chat.hidden = false; renderChatList(); persistChatsNow(); renderHiddenSection(); showToast("Chat is back in your sidebar."); });
+    row.append(title, open, unhide);
+    list.appendChild(row);
+  });
+}
+async function submitHiddenPass() {
+  if (!(window.crypto && crypto.subtle)) { setHiddenStatus("This browser cannot protect a passphrase here.", true); return; }
+  const pass = hEl("hidden-pass").value.normalize("NFKC");
+  const stored = readHiddenPass();
+  if (pass.length < 4 || pass.length > 256) { setHiddenStatus("Use 4 or more characters. Any letters, numbers, symbols or spaces work.", true); return; }
+  try {
+    if (!stored) {
+      if (pass !== hEl("hidden-pass2").value.normalize("NFKC")) { setHiddenStatus("The two passphrases do not match.", true); return; }
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const hash = await derivePassHash(pass, salt, 150000);
+      localStorage.setItem(HIDDEN_PASS_KEY, JSON.stringify({ salt: toB64(salt), hash: hash, iterations: 150000 }));
+      hiddenUi.unlocked = true; setHiddenStatus("", false);
+    } else {
+      if (Date.now() < hiddenUi.lockedUntil) { setHiddenStatus("Too many tries. Wait a few seconds.", true); return; }
+      const hash = await derivePassHash(pass, fromB64(stored.salt), Number(stored.iterations) || 150000);
+      if (hash !== stored.hash) {
+        hiddenUi.fails += 1;
+        if (hiddenUi.fails >= 5) { hiddenUi.fails = 0; hiddenUi.lockedUntil = Date.now() + 30000; setHiddenStatus("Too many tries. Wait 30 seconds.", true); }
+        else setHiddenStatus("Wrong passphrase.", true);
+        return;
+      }
+      hiddenUi.fails = 0; hiddenUi.unlocked = true; setHiddenStatus("", false);
+    }
+  } catch (error) { setHiddenStatus("Could not check the passphrase.", true); return; }
+  hEl("hidden-pass").value = ""; hEl("hidden-pass2").value = "";
+  renderHiddenSection();
+}
+function lockHidden() { hiddenUi.unlocked = false; if (hEl("hidden-pass")) { hEl("hidden-pass").value = ""; hEl("hidden-pass2").value = ""; } setHiddenStatus("", false); renderHiddenSection(); }
+if (hEl("hidden-unlock")) {
+  hEl("hidden-unlock").addEventListener("click", submitHiddenPass);
+  [hEl("hidden-pass"), hEl("hidden-pass2")].forEach(function (input) { input.addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); submitHiddenPass(); } }); });
+  hEl("hidden-lock-now").addEventListener("click", lockHidden);
+  hEl("hidden-forgot").addEventListener("click", function () {
+    if (!window.confirm("Reset the passphrase? This permanently deletes all hidden chats.")) return;
+    try { localStorage.removeItem(HIDDEN_PASS_KEY); } catch (_) {}
+    state.chats = state.chats.filter(function (chat) { return !chat.hidden; });
+    renderChatList(); persistChatsNow(); lockHidden(); setHiddenStatus("Passphrase reset. Hidden chats were deleted.", false);
+  });
+  el.dialog.addEventListener("close", lockHidden);
+  renderHiddenSection();
+}
+
+function renderModelMenu() {
+  const menu = hEl("model-menu");
+  if (!menu) return;
+  const models = state.providerModels || [];
+  menu.hidden = !models.length || Boolean(state.sharedApi);
+  if (menu.hidden) { menu.open = false; return; }
+  const current = el.modelSelect.value;
+  const found = models.find(function (model) { return String(model.id) === current; });
+  const name = String(found ? (found.name || found.id) : current || "Model");
+  hEl("model-menu-label").textContent = name.length > 24 ? name.slice(0, 22) + "…" : name;
+  const noteNode = hEl("model-note");
+  if (noteNode) {
+    const check = state.modelCheck;
+    noteNode.textContent = !check ? "Only models that answered a test request are listed."
+      : check.probed ? check.count + " working model" + (check.count === 1 ? "" : "s") + ". Out-of-quota and non-chat models are hidden. (App 2026-12-16b, server " + check.build + ")"
+      : "Your serve.ps1 is the OLD version, so unverified models are listed. Replace serve.ps1 and restart. (App 2026-12-16b)";
+  }
+  const list = hEl("model-list");
+  list.replaceChildren();
+  models.forEach(function (model) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "model-item" + (String(model.id) === current ? " active" : "");
+    const label = document.createElement("span");
+    label.textContent = String(model.name || model.id);
+    const features = document.createElement("small");
+    features.textContent = (model.vision ? "image" : "text") + (model.pdf ? " + PDF" : "");
+    button.append(label, features);
+    button.addEventListener("click", async function () {
+      menu.open = false;
+      if (String(model.id) === el.modelSelect.value) return;
+      if (state.busy) { showToast("Wait for the reply to finish before changing the model."); return; }
+      try {
+        await selectProviderModel(String(model.id));
+        el.modelSelect.value = String(model.id);
+        renderModelMenu();
+        showToast("Now using " + String(model.name || model.id));
+      } catch (error) { showToast(error && error.message ? error.message : "Could not change the model."); }
+    });
+    list.appendChild(button);
+  });
+}
+document.addEventListener("click", function (event) { const menu = hEl("model-menu"); if (menu && menu.open && !menu.contains(event.target)) menu.open = false; });
+el.modelSelect.addEventListener("change", function () { setTimeout(renderModelMenu, 600); });
+renderModelMenu();
+(function inlineSettingsErrors() {
+  const status = el.dialogStatus;
+  if (!status) return;
+  const bubble = document.createElement("div");
+  bubble.className = "field-error"; bubble.setAttribute("role", "alert"); bubble.hidden = true;
+  let marked = null;
+  function clear() {
+    bubble.hidden = true; bubble.textContent = "";
+    if (marked) { marked.classList.remove("has-error"); marked = null; }
+  }
+  function show() {
+    const text = status.textContent.trim();
+    if (!status.classList.contains("error") || !text) { clear(); return; }
+    let field = el.keyInput;
+    if (/base url|endpoint/i.test(text) && document.getElementById("api-base-url")) field = document.getElementById("api-base-url");
+    else if (/\bmodel\b/i.test(text) && !/\bkey\b/i.test(text) && el.modelSelect) field = el.modelSelect;
+    const anchor = field.closest(".key-input-wrap") || field;
+    if (marked && marked !== field) marked.classList.remove("has-error");
+    marked = field; field.classList.add("has-error");
+    if (bubble.textContent !== text || bubble.hidden) sfx("error");
+    bubble.textContent = text; bubble.hidden = false;
+    anchor.insertAdjacentElement("afterend", bubble);
+    try {
+      let box = bubble.parentElement;
+      while (box && box !== document.body && !(box.scrollHeight > box.clientHeight + 4 && /(auto|scroll)/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+      if (box && box !== document.body && box !== document.documentElement) {
+        window.requestAnimationFrame(function () {
+          const b = bubble.getBoundingClientRect(), c = box.getBoundingClientRect();
+          if (b.bottom > c.bottom - 16) box.scrollTo({ top: box.scrollTop + (b.bottom - c.bottom) + 28, behavior: "smooth" });
+          else if (b.top < c.top + 16) box.scrollTo({ top: Math.max(0, box.scrollTop - (c.top - b.top) - 28), behavior: "smooth" });
+        });
+      }
+    } catch (_) {}
+  }
+  new MutationObserver(show).observe(status, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+  [el.keyInput, document.getElementById("api-base-url"), el.providerSelect].forEach(function (node) { if (node) node.addEventListener("input", clear); });
+})();
+if (hEl("model-recheck")) hEl("model-recheck").addEventListener("click", async function () {
+  const button = hEl("model-recheck");
+  button.disabled = true; button.textContent = "Checking models…";
+  try {
+    const result = await verifyKeyAccess(true);
+    renderProviderModels(result.models, result.model);
+    updateProviderCapabilities(result.capabilities);
+    showToast(result.models.length + " working model" + (result.models.length === 1 ? "" : "s") + " found.");
+  } catch (error) { showToast(error && error.message ? error.message : "Could not re-check the models."); }
+  finally { button.disabled = false; button.textContent = "Re-check models"; renderModelMenu(); }
+});
 
 function copyToClipboard(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text);
