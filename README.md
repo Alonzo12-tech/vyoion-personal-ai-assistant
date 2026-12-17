@@ -64,6 +64,21 @@ Then commit the removal and check the GitHub push-protection report again. Never
 - Weather, local-time, and place cards when relevant to a request.
 - Microphone selection and a local microphone test in Settings.
 
+## Healthcare AI guidelines
+
+vyoiōn is designed to make health information easier to understand and discuss. Its responses should:
+
+- Lead with a clear, patient-friendly answer, explain medical terms in everyday language, and use the conversation context without asking people to repeat themselves.
+- Summarize only the report details the person supplied, explain units and the report's own reference ranges, and distinguish what is shown from what it might mean.
+- Describe only clearly visible image features. Image comments are educational observations, not a diagnosis or a substitute for a qualified review; uncertainty and image-quality limits should be stated plainly.
+- Help prepare doctor-visit notes from facts the person provided, leaving unknown details marked as unknown rather than filling gaps.
+- Offer empathetic, age-appropriate health education and practical wellness information while preserving the person's choice and avoiding stigma or false certainty.
+- Ask concise follow-up questions only when the answer could change the guidance. Use urgent-care language for clear warning signs, not as a generic sign-off.
+- Be transparent about uncertainty and the source of information. Do not claim a clinician reviewed content, invent citations, or imply that an AI explanation is a confirmed diagnosis.
+- Minimize requests for personal information and treat reports and conversation details as sensitive. Messages and uploaded content are sent to the configured cloud provider; review the provider's privacy and retention practices before sharing sensitive information.
+
+These principles follow the World Health Organization's guidance on human autonomy, privacy, transparency, accountability, equity, and safe governance for AI used in health. They describe product behavior, not clinical validation or regulatory approval.
+
 ## Privacy and healthcare
 
 When you submit a message or report, it is sent to the configured cloud provider. Conversation summaries may include health or family-health details and are also sent to that provider when created or updated; this can use extra API quota. Live voice sends microphone audio while connected. Live video can send camera frames while connected. By default, chat text and cards stay in the current tab and clear when it closes. If you enable **Save chats on this device**, text, card history, and summaries are stored in this browser on this computer until you turn that setting off. Uploaded file contents are not saved with chat history; reattach a report after reopening a chat. Avoid sending information you do not want processed by the configured service.

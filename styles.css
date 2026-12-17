@@ -993,3 +993,36 @@ input.has-error, select.has-error { border-color: rgba(255, 110, 100, .75) !impo
   .profile-chip { margin-top: 10px; }
 }
 
+/* ---------- v5: phones ---------- */
+@media (max-width: 560px) {
+  .brand-caption { display: none; }
+  .composer { flex-wrap: wrap; row-gap: 4px; }
+  .composer #message-input { flex: 1 1 calc(100% - 56px); min-width: 0; }
+  .composer #model-menu:not([hidden]), .composer #model-menu[hidden] + #thinking-menu { margin-left: auto; }
+}
+@media (max-width: 480px) {
+  .brand-name, .theme-toggle-copy { display: none; }
+  .topbar-right { gap: 6px; }
+  .brand-lockup { gap: 8px; }
+}
+
+/* ---------- v6: only the big glass panels let the crystals through; anything that floats over text is solid ---------- */
+:root[data-theme="light"] { --solid: rgb(248, 250, 253); --solid-edge: rgba(40, 60, 85, .12); }
+:root:not([data-theme="light"]) { --solid: rgb(9, 11, 14); --solid-edge: rgba(255, 255, 255, .14); }
+:root[data-theme] :is(.thinking-popover, .onboarding-tip, .toast, .chat-action-menu, .key-notice, .history-suggestion, .settings-dialog, .profile-shell) {
+  background: var(--solid);
+  -webkit-backdrop-filter: blur(26px) saturate(1.3);
+  backdrop-filter: blur(26px) saturate(1.3);
+  box-shadow: inset 0 0 0 1px var(--solid-edge), 0 24px 60px -24px rgba(0, 0, 0, .55);
+}
+.toast { bottom: auto; top: 84px; transform: translate(-50%, -24px) scale(.9); }
+.toast.visible { transform: translate(-50%, 0) scale(1); }
+
+/* v6: sidebar never lets cards overlap; the conversation area scrolls instead */
+@media (min-width: 901px) {
+  .chat-history { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .chat-history > * { flex-shrink: 0; }
+  .chat-list { overflow: visible; max-height: none; flex: 0 0 auto; }
+  .sidebar-note, .about-button, .new-chat-button, .mode-nav, .side-label { flex-shrink: 0; }
+}
+

@@ -221,7 +221,8 @@ el.chatDeleteCancel = document.getElementById("chat-delete-cancel");
 el.chatDeleteConfirm = document.getElementById("chat-delete-confirm");
 
 function normalizeDisclaimerConfirmation(value) {
-  return String(value || "").trim().toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ");
+  const v = String(value || "").trim().toLowerCase().replace(/[’‘`´]/g, "'").replace(/[.!\s]+$/g, "").replace(/\s+/g, " ");
+  return /^(?:i have|i've|ive|i)? ?(?:understood|understand)$/.test(v) ? "i've understood" : v;
 }
 
 const CHAT_STORAGE_KEY = "vyoion.savedChats.v1";
@@ -229,6 +230,7 @@ const SESSION_CHAT_KEY = "vyoion.sessionChats.v1";
 const HISTORY_SUGGESTION_DISMISSED_KEY = "vyoion.historySuggestionDismissed";
 const SIDEBAR_COLLAPSED_KEY = "vyoion.sidebarCollapsed";
 const CHAT_LIMIT = 60;
+const CONTEXT_LIMIT = 500;
 const TOUR_STEPS = [
   { title: "Choose how you want to talk", description: "Text is ready now. Voice and video are available from the tabs on the left." },
   { title: "Bring a report when you need to", description: "Use the paperclip to add a PDF or image. The report is sent only when you send your message." },
@@ -346,7 +348,7 @@ function safeReadChatStore(storage, key) {
     const chats = stored.chats.filter(function (chat) {
       return chat && typeof chat.id === "string" && Array.isArray(chat.messages);
     }).map(function (chat) {
-      const messages = chat.messages.slice(-CHAT_LIMIT).filter(function (message) {
+      const messages = chat.messages.slice(-CONTEXT_LIMIT).filter(function (message) {
         return message && (message.role === "user" || message.role === "assistant");
       }).map(function (message) {
         const saved = { role: message.role, text: String(message.text || "") };
@@ -575,12 +577,12 @@ function maybeSummarizeOverflow(chatId) {
   const chat = state.chats.find(function (item) { return item.id === chatId; });
   if (!chat) return;
   const total = state.historyMessageBase + state.history.length;
-  const excludedThrough = Math.max(state.historyMessageBase, total - CHAT_LIMIT);
+  const excludedThrough = Math.max(state.historyMessageBase, total - CONTEXT_LIMIT);
   const uncovered = excludedThrough - Math.max(state.historyMessageBase, Number(chat.memorySummaryThrough) || 0);
   const retryAfter = Number(state.memoryRetryAfterCount[chatId]) || 0;
   if (retryAfter && total < retryAfter) return;
   if (retryAfter) delete state.memoryRetryAfterCount[chatId];
-  // Summarize as soon as the first turn crosses the 60-message window. Later
+  // Summarize as soon as the first turn crosses the 500-message window. Later
   // updates are batched so the provider is not called after every reply.
   const batchSize = Number(chat.memorySummaryThrough) > 0 ? 10 : 1;
   if (uncovered >= batchSize) requestChatSummary(chatId, state.history, state.historyMessageBase, excludedThrough, false);
@@ -631,7 +633,7 @@ function buildMemoryContext(query) {
 function buildLiveRecentContext() {
   const lines = [];
   let length = 0;
-  for (let index = state.history.length - 1; index >= Math.max(0, state.history.length - CHAT_LIMIT); index--) {
+  for (let index = state.history.length - 1; index >= Math.max(0, state.history.length - CONTEXT_LIMIT); index--) {
     const message = state.history[index];
     let line = (message.role === "assistant" ? "Assistant: " : "User: ") + memoryMessageText(message);
     const remaining = 3600 - length;
@@ -737,7 +739,7 @@ function saveActiveChat() {
   if (!state.history.length) { renderChatList(); return; }
   if (!state.currentChatId) state.currentChatId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : "chat-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
   const chat = state.chats.find(function (item) { return item.id === state.currentChatId; });
-  const messages = state.history.slice(-CHAT_LIMIT).map(function (message) {
+  const messages = state.history.slice(-CONTEXT_LIMIT).map(function (message) {
     const saved = { role: message.role, text: String(message.text || "") };
     if (Array.isArray(message.attachments)) saved.attachments = message.attachments.filter(function (item) { return item && item.name; }).map(function (item) { return { name: String(item.name) }; });
     if (message.card && typeof message.card === "object") {
@@ -940,7 +942,7 @@ function openChat(id) {
   persistChatsNow();
   state.currentChatId = chat.id;
   state.chatView = chat.archived ? "archived" : "recent";
-  state.history = chat.messages.slice(-CHAT_LIMIT);
+  state.history = chat.messages.slice(-CONTEXT_LIMIT);
   state.historyMessageBase = Math.max(0, (Number(chat.messageCount) || chat.messages.length) - state.history.length);
   state.recentReportAttachments = [];
   state.attachments = [];
@@ -1605,10 +1607,20 @@ function updateWelcome() {
   el.welcome.hidden = hasMessages || state.mode !== "text";
   el.keyNotice.hidden = state.keyReady || hasMessages;
   el.chatPanelToggle.hidden = !hasMessages;
-  if (!hasMessages) setConversationCollapsed(false);
+  applyConversationCollapsed();
 }
 
+const convoHidden = { text: false, voice: true, video: true };
+function applyConversationCollapsed() {
+  const collapsed = state.history.length > 0 && Boolean(convoHidden[state.mode]);
+  el.workspace.classList.toggle("conversation-collapsed", collapsed);
+  el.chatPanelToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  el.chatPanelToggle.querySelector("span").textContent = collapsed ? "Show chat" : "Hide chat";
+}
 function setConversationCollapsed(collapsed) {
+  convoHidden[state.mode] = Boolean(collapsed);
+  applyConversationCollapsed();
+  return;
   el.workspace.classList.toggle("conversation-collapsed", Boolean(collapsed));
   el.chatPanelToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
   el.chatPanelToggle.querySelector("span").textContent = collapsed ? "Show chat" : "Hide chat";
@@ -1696,7 +1708,9 @@ function renderMessage(message, options) {
 }
 
 function activeConversationScroller() {
-  return state.mode === "text" ? el.workspace : el.conversation;
+  const c = el.conversation;
+  if (state.mode !== "text" && c.scrollHeight > c.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(c).overflowY)) return c;
+  return el.workspace;
 }
 
 function isNearConversationBottom(scroller) {
@@ -2309,7 +2323,7 @@ function selectFiles(files) {
 }
 
 function buildContents(currentAttachments) {
-  const contents = state.history.slice(-60).map(function (message) {
+  const contents = state.history.slice(-CONTEXT_LIMIT).map(function (message) {
     let text = message.text || "";
     if (message.role === "user" && Array.isArray(message.attachments) && message.attachments.length && !state.recentReportAttachments.length && !(currentAttachments && currentAttachments.length)) {
       text += "\n[The previous file was not stored in chat history. Ask the user to attach it again before interpreting its contents.]";
@@ -3754,10 +3768,10 @@ el.chatDeleteDialog.addEventListener("close", function () { state.pendingDeleteC
 document.addEventListener("click", function (event) { if (!event.target.closest(".chat-list-row")) closeChatActionMenus(); });
 document.addEventListener("keydown", function (event) { if (event.key === "Escape") closeChatActionMenus(); });
 el.workspace.addEventListener("scroll", function () {
-  if (state.mode === "text") updateConversationFollow(el.workspace);
+  if (activeConversationScroller() === el.workspace) updateConversationFollow(el.workspace);
 }, { passive: true });
 el.conversation.addEventListener("scroll", function () {
-  if (state.mode !== "text") updateConversationFollow(el.conversation);
+  if (activeConversationScroller() === el.conversation) updateConversationFollow(el.conversation);
 }, { passive: true });
 document.getElementById("new-chat").addEventListener("click", startNewChat);
 el.mobileNewChat.addEventListener("click", startNewChat);
